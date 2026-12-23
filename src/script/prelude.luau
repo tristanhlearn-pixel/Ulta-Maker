@@ -293,6 +293,7 @@ function world.spawn(what, opts)
 	return e
 end
 
+function world.byId(id) return byId[id] end
 function world.find(name) for _, e in byId do if e.name == name then return e end end return nil end
 function world.all(tag)
 	local out = {}

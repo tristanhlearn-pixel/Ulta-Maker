@@ -50,20 +50,24 @@ pub fn show_colliders(w: &mut World, on: bool) {
 }
 
 /// Plays a game in a window.
-pub fn run_window(root: &Path, game: Option<String>, scene: Option<String>) {
+pub fn run_window(root: &Path, game: Option<String>, scene: Option<String>, edit: bool) {
     let games = crate::agent::games(root);
     let Some(game) = game.or_else(|| (games.len() == 1).then(|| games[0].clone())) else {
         eprintln!("which game? {}", games.join(", "));
         std::process::exit(2);
     };
     let mut app = build(Mode::Window, root, &game);
+    if edit {
+        crate::editor::install(&mut app, root, &game, scene.clone());
+    }
     app.add_systems(Startup, move |w: &mut World| {
         if let Err(e) = script::load_game(w, &game, scene.as_deref()) {
             eprintln!("{e}");
         }
     });
-    app.add_systems(Last, || {
-        for l in logs::drain() {
+    app.add_systems(Last, move || {
+        // The editor shows these itself.
+        for l in if edit { vec![] } else { logs::drain() } {
             eprintln!("{} {}", l.level, l.text);
         }
     });
@@ -151,20 +155,28 @@ impl Engine {
 
     /// Renders the current view. `settle` extra frames let temporal effects converge.
     pub fn capture(&mut self, size: UVec2, settle: u32) -> Result<image::RgbaImage, String> {
-        self.resize(size);
+        // Shaders compile on worker threads; nothing may be missing from the picture. Until they are
+        // ready, frames are drawn tiny so that drawing does not compete with compiling.
+        self.resize(uvec2(64, 36));
         self.set_rendering(true);
-        // Shaders compile on worker threads; nothing may be missing from the picture.
         self.frame(0.0);
         let start = std::time::Instant::now();
         // Work queued while drawing only shows up as pending a frame later, hence two quiet frames.
         let mut quiet = 0;
-        while quiet < 2 && start.elapsed() < Duration::from_secs(120) {
+        while quiet < 2 && start.elapsed() < Duration::from_secs(400) {
             if self.compiling() {
                 quiet = 0;
                 std::thread::sleep(Duration::from_millis(4));
             } else {
                 quiet += 1;
             }
+            self.frame(0.0);
+        }
+        self.resize(size);
+        // Pixel-size dependent passes may still need a pipeline or two.
+        self.frame(0.0);
+        while self.compiling() && start.elapsed() < Duration::from_secs(400) {
+            std::thread::sleep(Duration::from_millis(4));
             self.frame(0.0);
         }
         for _ in 0..settle {

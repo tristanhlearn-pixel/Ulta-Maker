@@ -3,6 +3,7 @@ mod agent;
 mod anim;
 mod app;
 mod audio;
+mod editor;
 mod env;
 mod fx;
 mod gi;
@@ -55,7 +56,8 @@ fn main() {
     let (op, v) = match arg(0).as_deref() {
         Some("engine") => return agent::serve(&root),
         Some("mcp") => return agent::mcp::serve(&root),
-        Some("play") => return app::run_window(&root, arg(1), arg(2)),
+        Some("play") => return app::run_window(&root, arg(1), arg(2), false),
+        Some("edit") => return app::run_window(&root, arg(1), arg(2), true),
         Some("exec") => ("exec", with_game(json!({"code": arg(2).unwrap_or_default()}))),
         Some("look") => ("look", with_game(parse(arg(2)))),
         Some("test") => ("play", with_game(match parse(arg(2)) { Value::Array(s) => json!({"steps": s}), v => v })),

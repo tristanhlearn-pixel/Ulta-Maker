@@ -18,7 +18,10 @@ impl Client {
         Client { root: root.into(), proc_: None }
     }
 
-    pub fn call(&mut self, op: &str, args: Value) -> Value {
+    pub fn call(&mut self, op: &str, mut args: Value) -> Value {
+        if args.as_object_mut().and_then(|a| a.remove("live")) == Some(json!(true)) {
+            return crate::editor::ask(&self.root, op, &args).unwrap_or_else(|e| json!({"text": format!("ERROR {e}"), "error": true, "images": []}));
+        }
         for _ in 0..2 {
             let fresh = self.proc_.is_none();
             if fresh {
@@ -65,6 +68,8 @@ Work in this loop: edit files, `look` at the result, fix what looks wrong, `play
 - `inspect` lists what is in the scene as text, which is cheaper than an image when you need positions or state.
 - `project` creates games, lists them, and `check` builds every asset to catch errors.
 
+When the user has the editor open (`./ultra edit <game>`), `live: true` on `exec`, `look` and `inspect` works on that window. `inspect` with `live: true` tells you what they have selected (\"this\", \"that one\") and any changes they made by hand, which you should write into the files.
+
 Units are metres, degrees and seconds; Y is up and -Z is forward.";
 
 pub fn tools() -> Value {
@@ -77,16 +82,16 @@ pub fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"topic": {"type": "string"}, "search": {"type": "string"}}}},
         {"name": "exec", "description": "Run Luau in the live game and return the value. Has the full API (world, input, geo, sdf, poly, noise). An expression or statements with `return`. print() output and errors come back too. State persists between calls until files change or `fresh` is set. Example: return #world.all(\"enemy\"), world.find(\"player\").pos",
          "annotations": {"destructiveHint": false, "openWorldHint": false},
-         "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}, "game": game, "scene": scene, "fresh": {"type": "boolean", "description": "Restart the scene first."}, "run": {"type": "number", "description": "Seconds of game time to simulate afterwards."}, "shot": {"type": "boolean", "description": "Also return a picture of the game view."}}, "required": ["code"]}},
+         "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}, "game": game, "scene": scene, "fresh": {"type": "boolean", "description": "Restart the scene first."}, "run": {"type": "number", "description": "Seconds of game time to simulate afterwards."}, "shot": {"type": "boolean", "description": "Also return a picture of the game view."}, "live": {"type": "boolean", "description": "Use the editor window the user has open instead of the private engine."}}, "required": ["code"]}},
         {"name": "look", "description": "Render and return images. By default the current game view. entity: frame one entity from several sides. asset: show one asset alone in a studio, e.g. \"models/tree\", \"materials/brick\", \"textures/brick\", \"fx/explosion\" (a film strip over time), \"sounds/shot\" (waveform and spectrogram), \"files/car.glb\"; for animations use asset \"anims/run\" with anim set to a model name to get a film strip. Several views come back as one labelled sheet.",
          "annotations": {"readOnlyHint": true, "openWorldHint": false},
-         "inputSchema": {"type": "object", "properties": {"game": game, "scene": scene, "entity": {"type": "string"}, "asset": {"type": "string"}, "params": {"type": "object", "description": "Model parameters for the asset preview."}, "anim": {"type": "string"}, "views": {"type": "array", "items": view, "maxItems": 12, "description": "Names (game, front, back, left, right, top, bottom, three-quarter, three-quarter-back, low, high) or {pos, look}."}, "mode": {"type": "string", "enum": ["lit", "wireframe", "colliders"]}, "distance": {"type": "number", "description": "Camera distance for named views."}, "frames": {"type": "integer", "description": "Frames in an animation or effect strip."}, "seconds": {"type": "number", "description": "Length of an effect strip."}, "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}, "high": {"type": "boolean", "description": "Wait for temporal effects to converge (slower)."}, "fresh": {"type": "boolean"}}}},
+         "inputSchema": {"type": "object", "properties": {"live": {"type": "boolean", "description": "Use the editor window the user has open instead of the private engine."}, "game": game, "scene": scene, "entity": {"type": "string"}, "asset": {"type": "string"}, "params": {"type": "object", "description": "Model parameters for the asset preview."}, "anim": {"type": "string"}, "views": {"type": "array", "items": view, "maxItems": 12, "description": "Names (game, front, back, left, right, top, bottom, three-quarter, three-quarter-back, low, high) or {pos, look}."}, "mode": {"type": "string", "enum": ["lit", "wireframe", "colliders"]}, "distance": {"type": "number", "description": "Camera distance for named views."}, "frames": {"type": "integer", "description": "Frames in an animation or effect strip."}, "seconds": {"type": "number", "description": "Length of an effect strip."}, "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}, "high": {"type": "boolean", "description": "Wait for temporal effects to converge (slower)."}, "fresh": {"type": "boolean"}}}},
         {"name": "play", "description": "Playtest: run the game with simulated input at a fixed 60 steps per second. steps run in order: {wait:1} | {hold:[\"W\",\"Shift\"], for:2} | {tap:\"Space\"} | {press:\"W\"} | {release:\"W\"} | {look:[yawDegrees,pitchDegrees], for:0.3} | {cursor:[0.5,0.5]} | {wheel:1} | {shot:\"label\"} | {log:[\"expr\"]} | {expect:\"world.find('door').open\"} | {until:\"expr\", for:10} | {exec:\"code\"}. Returns a timeline of logs and pass/fail checks plus the shots. Restarts the scene first unless fresh is false.",
          "annotations": {"destructiveHint": false, "openWorldHint": false},
          "inputSchema": {"type": "object", "properties": {"game": game, "scene": scene, "steps": {"type": "array", "items": {"type": "object"}}, "fresh": {"type": "boolean"}, "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}, "required": ["steps"]}},
         {"name": "inspect", "description": "Describe the running scene as text: entities (repeats are counted), positions, bodies, triangle counts, sun and camera. entity: every property and script variable of one entity. asset: \"models/x\" gives size, LODs, parts, bones and clips. Filter with tag or near:[x,y,z,radius].",
          "annotations": {"readOnlyHint": true, "openWorldHint": false},
-         "inputSchema": {"type": "object", "properties": {"game": game, "scene": scene, "entity": {"type": "string"}, "asset": {"type": "string"}, "tag": {"type": "string"}, "near": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}, "all": {"type": "boolean"}}}},
+         "inputSchema": {"type": "object", "properties": {"live": {"type": "boolean", "description": "Use the editor window the user has open instead of the private engine."}, "game": game, "scene": scene, "entity": {"type": "string"}, "asset": {"type": "string"}, "tag": {"type": "string"}, "near": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}, "all": {"type": "boolean"}}}},
         {"name": "project", "description": "Manage games. action \"list\"; \"new\" with game and template (empty, fps, topdown, openworld); \"check\" builds every asset in the game and reports all errors at once.",
          "annotations": {"destructiveHint": false, "openWorldHint": false},
          "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "new", "check"]}, "game": game, "template": {"type": "string"}}, "required": ["action"]}}

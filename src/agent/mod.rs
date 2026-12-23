@@ -187,21 +187,7 @@ impl Session {
     }
 
     fn newest(&self, game: &str) -> Option<std::time::SystemTime> {
-        fn walk(d: &Path, best: &mut Option<std::time::SystemTime>) {
-            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-                // Baked light is written by the engine itself.
-                if e.file_name() == "baked" { continue; }
-                if let Ok(m) = e.metadata() {
-                    if m.is_dir() { walk(&e.path(), best) }
-                    // Directory times count too, so deletions trigger a reload.
-                    if let Ok(t) = m.modified() { *best = (*best).max(Some(t)); }
-                }
-            }
-        }
-        let mut b = None;
-        walk(&self.root.join("games").join(game), &mut b);
-        walk(&script::library(&self.root), &mut b);
-        b
+        newest_file(&self.root, game)
     }
 
     fn only_game(&self) -> Option<String> {
@@ -489,6 +475,41 @@ fn truthy(v: &str) -> bool {
 fn settle(e: &mut Engine, high: bool) -> u32 {
     let s = e.world().resource::<EnvState>();
     match (s.fast, s.env.aa) { (true, _) if !high => 1, (_, env::Aa::Taa) => 10, _ => 3 }
+}
+
+/// When anything in a game or the library last changed.
+pub fn newest_file(root: &Path, game: &str) -> Option<std::time::SystemTime> {
+    fn walk(d: &Path, best: &mut Option<std::time::SystemTime>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            // Baked light is written by the engine itself.
+            if e.file_name() == "baked" { continue; }
+            if let Ok(m) = e.metadata() {
+                if m.is_dir() { walk(&e.path(), best) }
+                // Directory times count too, so deletions trigger a reload.
+                if let Ok(t) = m.modified() { *best = (*best).max(Some(t)); }
+            }
+        }
+    }
+    let mut b = None;
+    walk(&root.join("games").join(game), &mut b);
+    walk(&script::library(root), &mut b);
+    b
+}
+
+pub fn scenes(root: &Path, game: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root.join("games").join(game).join("scenes")).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".luau")?.to_string())).collect();
+    v.sort();
+    v
+}
+
+pub fn scene_summary(w: &mut World) -> String {
+    let mut r = Reply::default();
+    summary(w, None, None, false, &mut r);
+    r.text
+}
+
+pub fn jpeg64(i: &image::DynamicImage) -> String {
+    base64::engine::general_purpose::STANDARD.encode(sheet::encode(i.to_rgba8()))
 }
 
 pub fn games(root: &Path) -> Vec<String> {
