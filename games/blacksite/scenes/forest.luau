@@ -8,7 +8,7 @@ return {
 	},
 	terrain = "burnt",
 	build = function(world)
-		look.bodycam()
+		world.grid = nil look.bodycam()
 		local function at(x, z) return world.ground:snap(vec3(x, 0, z), 0.02) end
 		local function path(z) return -math.sin(z * 0.05) * 3 end
 		local route = {} for i = 1, 14 do local z = -8 - i * 9 table.insert(route, at(path(z), z)) end

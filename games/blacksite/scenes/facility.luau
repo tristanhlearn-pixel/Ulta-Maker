@@ -52,12 +52,13 @@ return {
 		K.slab(V(3, -0.15, -82), V(9, 0.3, 8), "floor") K.slab(V(3, 3.6, -82), V(9, 0.3, 8), "plaster", "roof") K.wall(V(-1.4, 0, -78), V(-1.4, 0, -86), { h = 3.5, mat = "plaster" }) K.wall(V(7.4, 0, -86), V(7.4, 0, -78), { h = 3.5, mat = "plaster" }) K.wall(V(-1.4, 0, -86), V(7.4, 0, -86), { h = 3.5, mat = "plaster" })
 		local box = world.spawn("terminal", { name = "terminal", pos = V(3, 0.01, -84.6), body = "static", tags = { "metal" }, light = { color = "#8ff0c4", intensity = 0.5, range = 5 } })
 		local player = world.spawn("player", { name = "player", pos = V(0, 0.05, 0.5) })
-		local w = 0 for i, q in { { 0.6, -31, 180 }, { 5.0, -24.5, 90 }, { -4.2, -55, 180 }, { 3.2, -59.2, 180 }, { 8.2, -66, 200 }, { -3.2, -70, 180 }, { 1.2, -75.5, 180 } } do world.spawn("hostile", { name = "hostile" .. i, params = { seed = 3 + i }, pos = V(q[1], 0.05, q[2]), rot = V(0, q[3], 0), scripts = { hostile = { skill = 0.45 + i * 0.04, sight = 40 } } }) end
+		local w = 0 for i, q in { { 0.6, -31, 180 }, { 5.0, -24.5, 90 }, { -4.2, -55, 180 }, { 3.2, -59.2, 180 }, { 8.2, -66, 200 }, { -3.2, -70, 180 }, { 1.2, -75.5, 180 } } do world.spawn("hostile", { name = "hostile" .. i, params = { seed = 3 + i }, pos = V(q[1], 0.05, q[2]), rot = V(0, q[3], 0), scripts = { hostile = { skill = 0.6 + i * 0.05, sight = 40 } } }) end
+		world.grid = nil world.after(0.15, function() world.grid = world.nav({ center = V(1, 1.5, -42), size = V(24, 3.4, 92), cell = 0.4, radius = 0.36 }) end)
 		world.sound("hall_air", { loop = true, volume = 0.6, fade = 2 })
 		hud.start(world, { clock = 6 * 3600 + 58 * 60 }) hud.fade(1, 0, 1.8) world.after(2, function() hud.objective("Find the server") hud.say({ { "KESTREL", "We'll hold the door. Pull the drives and get out.", 3 }, { "WREN", "Watch your corners in there, three-one.", 2.6 } }) end)
 		-- Hold the use key at the terminal to copy the drives, then the mission is complete.
 		local held = 0 world.onUpdate(function()
-			if box.done then return false end local near = player.pos:dist(box.pos) < 2.0
+			if box.done then return false end local near = player.pos:dist(box.pos) < 2.8
 			if near and not box.hint then box.hint = true hud.objective("Hold F to pull the drives") end
 			held = if near and input.down("use") then held + world.dt else math.max(0, held - world.dt) box:set("done", clamp(held / 3, 0, 1))
 			if held >= 3 then box.done = true hud.objective("Drives secured") hud.say({ { "KESTREL", "That's it. That's everything they buried here.", 3.2 }, { "WREN", "Bird is two minutes out. Good work, three-one.", 3 } }) world.after(6, function() hud.fade(0, 1, 2.5, function() hud.card("SITE 9  -  SECURED") world.emit("won") end) end) end

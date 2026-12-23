@@ -118,7 +118,7 @@ return {
 	suppress = function(self, k) self.press = math.min(1, self.press + k * 0.35) end,
 	hurt = function(self, dmg, at, dir)
 		if self.dead then return end
-		self.hp -= dmg * 0.34 self.since = 0 self.press = 1 self.jolt:push(vec3(self.r:range(-90, 90), self.r:range(-90, 90), self.r:range(-120, 120))) world.sound("thud", { volume = 1 })
+		self.hp -= dmg * 0.55 self.since = 0 self.press = 1 self.jolt:push(vec3(self.r:range(-90, 90), self.r:range(-90, 90), self.r:range(-120, 120))) world.sound("thud", { volume = 1 })
 		if self.hp <= 0 then self.dead = true self.gun:destroy() self.lamp:destroy() world.sound("thud", { pitch = 0.6 }) world.emit("down") end
 	end,
 }

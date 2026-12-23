@@ -22,7 +22,7 @@ return {
 	cover = function(self, threat)
 		local e, best, score = self.entity, nil, -1e9
 		for i = 1, 14 do
-			local p = e.pos + self.r:inCircle(13) if world.ground then p = world.ground:snap(p, 0) end
+			local p = e.pos + self.r:inCircle(13) if world.ground then p = world.ground:snap(p, 0) elseif world.grid then p = world.grid:random(e.pos, 13) or p end
 			local d = threat + vec3(0, 1.4, 0) - (p + vec3(0, 0.8, 0)) local h = world.ray(p + vec3(0, 0.8, 0), d, 2.2, { ignore = e, radius = 0.05 })
 			local s = (if h then 9 else 0) - p:dist(e.pos) * 0.45 - math.abs(p:dist(threat) - 26) * 0.18
 			if s > score then best, score = p, s end
@@ -46,7 +46,10 @@ return {
 			if vel:length() > 0.1 then e.rot = vec3(0, dampAngle(e.rot.y, vel:yaw(), 4, dt), 0) end
 		else
 			aim = 1 self.react = math.max(0, (self.react or 0) - dt)
-			if self.goal then local d = (self.goal - e.pos):flat() if d:length() > 0.6 then vel = d:unit() * (if self.push then 1.7 else 3.9) aim = if self.push then 1 else 0.35 else self.goal, self.push = nil, false self.hold = r:range(3, 7) end
+			if self.goal then local d = (self.goal - e.pos):flat() if d:length() > 0.6 then
+				-- Indoors, walls make the straight line useless; follow the walkable grid.
+				local way = d:unit() if world.grid then self.agent = self.agent or world.grid:agent({ avoid = "hostile", arrive = 0.5 }) way = self.agent:step(e, self.goal, dt) if self.agent:arrived(e) then self.goal = e.pos end end
+				vel = way * (if self.push then 1.7 else 3.9) aim = if self.push then 1 else 0.35 else self.goal, self.push = nil, false self.hold = r:range(3, 7) end
 			else self.hold = (self.hold or 3) - dt crouch = if self.burst > 0 or r:next() < 0.5 then 0.35 else 0.8 crouch = if (world.time * 0.37 + e.id % 7) % 2 < 1.1 then 0.9 else 0.1 if self.hold <= 0 then self.goal = self:cover(self.last or e.pos) end end
 			local look = (self.last or e.pos + e.forward) - e.pos
 			if aim > 0.6 or self.target then e.rot = vec3(0, dampAngle(e.rot.y, look:yaw(), 7, dt), 0) pitch = math.deg(math.atan2(look.y, math.max(look:flat():length(), 1))) elseif vel:length() > 0.1 then e.rot = vec3(0, dampAngle(e.rot.y, vel:yaw(), 8, dt), 0) end
