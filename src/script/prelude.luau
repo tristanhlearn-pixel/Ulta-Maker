@@ -756,7 +756,11 @@ function world.shatter(e, o)
 		local c = p.center
 		p:move(-c)
 		local at = pos + q * c
-		local s = world.spawn({ name = "shard", model = p, pos = at, rot = q, tags = { "shard" }, body = { type = "dynamic", shape = "hull", mass = math.max(p.volume * (o.density or 800), 0.05) } })
+		-- A sliver has almost no resistance to spinning about its long axis, which physics cannot
+		-- handle; a slightly thicker box can.
+		local z = p.size
+		local shape = if math.min(z.x, z.y, z.z) < 0.03 then { box = vec3(math.max(z.x, 0.04), math.max(z.y, 0.04), math.max(z.z, 0.04)) } else "hull"
+		local s = world.spawn({ name = "shard", model = p, pos = at, rot = q, tags = { "shard" }, body = { type = "dynamic", shape = shape, mass = math.max(p.volume * (o.density or 800), 0.05) } })
 		local away = if o.at then (at - o.at):unit() else (at - pos):unit()
 		s.vel = vel + away * (o.power or 4) + vec3(0, (o.power or 4) * 0.4, 0)
 		if o.life ~= false then world.after((o.life or 6) + i * 0.05, function() if s.alive then world.tween(s, { scale = vec3(0.01, 0.01, 0.01) }, 0.4, "in", function() s:destroy() end) end end) end
@@ -811,6 +815,9 @@ local function tick(dt)
 	now += dt
 	frame += 1
 	world.dt, world.time, world.frame = dt, now, frame
+	-- The engine removes some things by itself: spent trails, light flashes, parts of a replaced model.
+	-- Let go of them here, stopping any scripts they carried.
+	if frame % 30 == 0 then for id, e in table.clone(byId) do if e ~= cam and not E.alive(id) then pcall(Entity.destroy, e) byId[id] = nil end end end
 	for _, t in table.clone(timers) do
 		if not t.dead and now >= t.at then
 			if t.every then t.at += t.every else t.dead = true end
@@ -820,10 +827,12 @@ local function tick(dt)
 	end
 	sweep(timers)
 	for _, x in tweens do
-		if getmetatable(x.target) == Entity and byId[x.target.id] ~= x.target then x.dead = true continue end
+		if getmetatable(x.target) == Entity and (byId[x.target.id] ~= x.target or not E.alive(x.target.id)) then x.dead = true continue end
 		x.t += dt
 		local k = x.ease(math.min(x.t / x.dur, 1))
-		for p, v in x.to do local a = x.from[p] x.target[p] = a + (v - a) * k end
+		-- A tween that fails ends; it must not stop the rest of the frame.
+		local ok, e = pcall(function() for p, v in x.to do local a = x.from[p] x.target[p] = a + (v - a) * k end end)
+		if not ok then x.dead = true fail("tween", e) continue end
 		if x.t >= x.dur then x.dead = true if x.done then guard("tween done", x.done) end end
 	end
 	sweep(tweens)
@@ -839,9 +848,6 @@ local function tick(dt)
 	sweep(scripts)
 	for _, u in table.clone(updates) do if not u.dead and not guard("onUpdate", u.f, dt) then u.dead = true end end
 	sweep(updates)
-	-- The engine removes some things by itself: spent trails, light flashes, parts of a replaced model.
-	-- Let go of them here, stopping any scripts they carried.
-	if frame % 30 == 0 then for id, e in table.clone(byId) do if e ~= cam and not E.alive(id) then pcall(Entity.destroy, e) byId[id] = nil end end end
 	for _, c in E.uiClicks() do world.emit("ui", c[1], c[2]) end
 	if cam.rig and not guard("camera rig", cam.rig, cam, dt) then cam.rig = nil end
 	local s = cam._shake

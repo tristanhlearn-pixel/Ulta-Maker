@@ -132,6 +132,8 @@ fn physics_input_and_playtests() {
     e.ok("play", json!({"game": "doc", "steps": [{"exec": "world.spawn({name='f', model=geo.box(12, 0.4, 12), pos=vec3(200, -0.2, 0), body='static'}) world.spawn({name='k', model=geo.box(6, 0.3, 12), pos=vec3(203, 0, 0), body='static'})"}, {"wait": 0.2}, {"exec": "world.g = world.nav({center=vec3(200, 1, 0), size=vec3(12, 3, 12), cell=0.5}) return nil"}, {"expect": "world.g:path(vec3(196, 0, 0), vec3(204, 0.15, 0)) ~= nil"}, {"expect": "world.g:path(vec3(204, 0.15, 0), vec3(196, 0, 0)) ~= nil"}]}));
     // Running backwards is still running: weights stay in range and feet still land.
     e.ok("play", json!({"game": "doc", "steps": [{"exec": "world.steps = 0 world.r = world.spawn('human', {name='r', params={detail=0.04}, pos=vec3(50, 0, 0), onAnim=function(e, n) if n == 'step' then world.steps += 1 end end}) world.r:blend({idle=0.2, run=0.8}) world.r:animSpeed(-1) return nil"}, {"wait": 3}, {"expect": "(function() local s = 0 for _, a in world.r.animation do s += a.weight end return s > 0.98 and s < 1.02 end)()"}, {"expect": "world.steps >= 6"}, {"expect": "world.r:bone('head').worldPos.y > 1.4"}]}));
+    // Things removed by the engine mid-tween do not stop everyone else's updates.
+    e.ok("play", json!({"game": "doc", "steps": [{"exec": "local b = world.spawn({name='b', pos=vec3(0, 9, 0)}) local t = world.trail(b, {life=0.05}) world.tween(t, {pos=vec3(0, 5, 0)}, 5) b:destroy() world.ticks = 0 world.onUpdate(function() world.ticks += 1 end) return nil"}, {"wait": 1}, {"expect": "world.ticks > 50"}]}));
     // Spent trails leave nothing behind.
     e.ok("play", json!({"game": "doc", "steps": [{"exec": "world.n0 = #world.all() for i = 1, 40 do local b = world.spawn({name='b', pos=vec3(i, 1, 0)}) world.trail(b, {life=0.1}) world.after(0.1, function() b:destroy() end) end return nil"}, {"wait": 1.2}, {"expect": "#world.all() == world.n0"}]}));
     // The same input gives the same result.
@@ -160,6 +162,9 @@ fn mistakes_are_explained() {
     assert!(e.fails("world.texture('t', {albedo = '../../../etc/passwd'})").contains("inside the game folder"));
     assert!(e.fails("require('../../secrets')").contains("not a valid name"));
     assert!(e.fails("return io.open('/etc/passwd')").contains("nil"));
+    // Numbers that are not numbers are refused at the door.
+    assert!(e.fails("world.spawn({name='n', pos=vec3(0/0, 1, 0)})").contains("dividing by zero"));
+    assert!(e.fails("local b = world.spawn({name='n', model=geo.box(1,1,1), body='dynamic'}) b.vel = vec3(1/0, 0, 0)").contains("dividing by zero"));
     // And the engine is still fine afterwards.
     e.ok("exec", json!({"code": "return #world.all()"}));
 }

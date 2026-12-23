@@ -64,7 +64,25 @@ struct Queries {
     slide: SystemState<MoveAndSlide<'static, 'static>>,
 }
 
+/// Physics can still throw a body to infinity, for example when parts are forced into each other.
+/// Such a body is removed with a message; left alone it would bring down the whole simulation.
+#[allow(clippy::type_complexity)]
+fn drop_broken_bodies(mut q: Query<(Entity, Option<&Name>, &mut Position, &mut Rotation, Option<&mut LinearVelocity>, Option<&mut AngularVelocity>, &mut Transform)>, mut c: Commands) {
+    for (e, name, mut p, mut r, v, w, mut t) in &mut q {
+        let fine = p.0.is_finite() && r.0.is_finite() && t.is_finite() && v.as_ref().is_none_or(|v| v.0.is_finite()) && w.as_ref().is_none_or(|w| w.0.is_finite());
+        if fine { continue; }
+        error!("physics lost track of \"{}\" (its position or speed became infinite), so it was removed", name.map_or("unnamed", |n| n.as_str()));
+        p.0 = Vec3::ZERO;
+        *r = Rotation::default();
+        if let Some(mut v) = v { v.0 = Vec3::ZERO; }
+        if let Some(mut w) = w { w.0 = Vec3::ZERO; }
+        *t = Transform::IDENTITY;
+        c.entity(e).try_despawn();
+    }
+}
+
 pub fn plugin(app: &mut App) {
+    app.add_systems(FixedPostUpdate, drop_broken_bodies.before(PhysicsSystems::First));
     app.add_plugins(PhysicsPlugins::default()).insert_resource(Gravity(Vec3::NEG_Y * 19.62));
     app.init_resource::<Layers>().init_resource::<Contacts>().init_resource::<Shapes>();
     let w = app.world_mut();

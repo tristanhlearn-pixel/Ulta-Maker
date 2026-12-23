@@ -25,6 +25,8 @@ return {
 		self.cool -= dt
 		if input.down("fire") and self.cool <= 0 then
 			self.cool = 1 / self.rate self.kick = 1 local from = self.gun:toWorld(vec3(0, 0.01, -0.42)) local aim = if at then (vec3(at.x, from.y, at.z) - from):unit() else e.forward if at and (at - e.pos):flat():length() < 1.2 then aim = e.forward end
+			-- The view is from above, so height is the game's job: lift the shot to the foe nearest the aim line.
+			local pick, best = nil, 8 for _, f in world.near(e.pos, 30, "foe") do local c = f.pos + vec3(0, if f.name == "seeker" then 0 else 1.0, 0) - from local off = aim:angle(c:flat()) + (if at then (f.pos - at):flat():length() * 0.4 else 0) if off < best then pick, best = c, off end end if pick then local l = pick:flat():length() aim = (aim * math.max(l, 0.5) + vec3(0, pick.y, 0)):unit() end
 			for i = 1, self.shots do local off = (i - (self.shots + 1) / 2) * 5 + self.r:range(-1.6, 1.6) G.shoot(from, quat(vec3(0, off, 0)) * aim, { team = "hero", dmg = self.damage, pierce = self.pierce, arc = self.arc, color = "#7fe9ff", ignore = e, speed = 68, base = e.pos }) end
 			world.fx("muzzle_blue", { pos = from, dir = aim }) world.sound("smg", { volume = 0.5, vary = 0.08 }) world.camera.shake(0.035)
 		end

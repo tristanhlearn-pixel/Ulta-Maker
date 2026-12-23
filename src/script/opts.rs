@@ -38,15 +38,20 @@ fn numbers(t: &LuaTable, names: &[&str], max: usize) -> LuaResult<Vec<f32>> {
 /// `vec3(x, y, z)`, `{x, y, z}` or a single number for all three axes.
 #[derive(Clone, Copy, Debug)]
 pub struct V3(pub Vec3);
+/// One broken number spreads through physics and rendering, so it is stopped where it enters.
+fn finite(v: Vec3) -> LuaResult<V3> {
+    if v.is_finite() { Ok(V3(v)) } else { err(format!("this vector is not a real position or direction: vec3({}, {}, {}). It usually comes from dividing by zero", v.x, v.y, v.z)) }
+}
+
 impl FromLua for V3 {
     fn from_lua(v: LuaValue, _: &Lua) -> LuaResult<Self> {
         match &v {
-            LuaValue::Vector(p) => return Ok(V3(vec3(p.x(), p.y(), p.z()))),
-            LuaValue::Number(n) => return Ok(V3(Vec3::splat(*n as f32))),
+            LuaValue::Vector(p) => return finite(vec3(p.x(), p.y(), p.z())),
+            LuaValue::Number(n) => return finite(Vec3::splat(*n as f32)),
             LuaValue::Integer(n) => return Ok(V3(Vec3::splat(*n as f32))),
             LuaValue::Table(t) => {
                 if let [x, y, z] = numbers(t, &["x", "y", "z"], 3)?[..] {
-                    return Ok(V3(vec3(x, y, z)));
+                    return finite(vec3(x, y, z));
                 }
             }
             _ => {}
@@ -135,6 +140,7 @@ impl FromLua for Rot {
         }
         match V3::from_lua(v.clone(), lua) {
             Ok(e) => Ok(Rot(euler(e.0))),
+            Err(e) if e.to_string().contains("dividing by zero") => Err(e),
             Err(_) => err(format!("expected a rotation in degrees such as vec3(0, 90, 0), or a quat, got {}", describe(&v))),
         }
     }

@@ -17,7 +17,8 @@ function G.shoot(from, dir, o)
 			local e = h.entity
 			if e and e.alive and (if o.team == "hero" then e:has("foe") else e:has("player")) then
 				if not struck[e] then struck[e] = true e:send("hurt", o.dmg, dir * 2.4) world.fx("spark_hit", { pos = h.pos, dir = -dir, uniforms = nil }) world.sound("zap", { pos = h.pos, volume = 0.35, vary = 0.2 })
-					local at = e for _ = 1, o.arc or 0 do local nx for _, f in world.near(at.pos, 5.5, "foe") do if not struck[f] then nx = f break end end if not nx then break end struck[nx] = true local z = world.spawn({ name = "arc", pos = at.pos + vec3(0, 1, 0) }) world.trail(z, { width = 0.06, life = 0.1, color = "#a6f4ff", material = "bolt" }) world.tween(z, { pos = nx.pos + vec3(0, 1, 0) }, 0.05, "linear", function() if z.alive then z:destroy() end end) nx:send("hurt", o.dmg * 0.6, dir) at = nx end
+					-- The target may be gone after the hit, so the arc hops between remembered places.
+					local at = h.pos for _ = 1, o.arc or 0 do local nx for _, f in world.near(at, 5.5, "foe") do if not struck[f] then nx = f break end end if not nx then break end struck[nx] = true local to = nx.pos + vec3(0, if nx.name == "seeker" then 0 else 1, 0) local z = world.spawn({ name = "arc", pos = at }) world.trail(z, { width = 0.06, life = 0.1, color = "#a6f4ff", material = "bolt" }) world.tween(z, { pos = to }, 0.05, "linear", function() if z.alive then z:destroy() end end) nx:send("hurt", o.dmg * 0.6, dir) at = to end
 					if left <= 0 then b:destroy() return false end left -= 1 end
 			elseif not (e and e:has("foe")) then world.fx("spark_hit", { pos = h.pos + h.normal * 0.03, dir = (h.normal * 1.2 + dir * -0.4):unit() }) if e and e:has("prop") and e.vel then pcall(function() e:impulse(dir * 26 + vec3(0, 6, 0), h.pos) end) end b:destroy() return false end
 		end
