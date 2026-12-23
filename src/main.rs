@@ -2,6 +2,7 @@
 mod agent;
 mod anim;
 mod app;
+mod audio;
 mod env;
 mod fx;
 mod gltf_in;
@@ -9,10 +10,12 @@ mod gpu;
 mod ibl;
 mod logs;
 mod mat;
+mod nav;
 mod post;
 mod script;
 mod terrain;
 mod tex;
+mod ui;
 
 use serde_json::{Value, json};
 use std::path::PathBuf;

@@ -447,6 +447,7 @@ impl Session {
                 let c = match kind {
                     "models" => format!("world.modelInfo({f:?}) and nil"),
                     "materials" => format!("__engine.checkMaterial({f:?})"),
+                    "sounds" => format!("world.sound({f:?}, {{volume=0}}) and nil"),
                     k => format!("__engine.load({k:?}, {f:?}) and nil"),
                 };
                 match script::exec(e.world(), &c, Duration::from_secs(120)) {
@@ -699,6 +700,13 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 script::exec(e.world(), "__fx:destroy() __fx = nil", Duration::from_secs(5))?;
                 out
             }
+            "sounds" => {
+                let c = script::enter(w, || script::with(|w| crate::audio::clip(w, name))).map_err(|e| script::opts::plain(&e))?;
+                let peak = c.data.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                let rms = (c.data.iter().map(|x| x * x).sum::<f32>() / c.data.len() as f32).sqrt();
+                r.line(format!("{:.2}s{}, peak {peak:.2}, average level {rms:.3}. Top: waveform. Bottom: frequencies from 40 Hz (bottom) to 18 kHz (top) over time.", c.data.len() as f32 / crate::audio::RATE as f32, if c.looped { ", looping" } else { "" }));
+                vec![(name.to_string(), crate::audio::picture(&c))]
+            }
             "materials" => {
                 run(w, format!("(function() local m = {name:?} world.spawn({{name='__a', model=geo.sphere(0.5, {{segs=64}}):masks(), material=m, pos=vec3(-1.15, 0.5, 0)}}) world.spawn({{name='__b', model=geo.box(0.9, 0.9, 0.9, {{bevel=0.05, bevelSegs=3, segs=6}}):masks(), material=m, pos=vec3(0.1, 0.45, 0), rot=vec3(0, 28, 0)}}) world.spawn({{name='__c', model=geo.torus(0.35, 0.15, {{segs=64, sides=24}}):rotate(vec3(70, 0, 0)):masks(), material=m, pos=vec3(1.3, 0.5, 0)}}) world.spawn({{name='__floor', model=geo.plane(40, 40), material='#6b6c6e rough=0.9'}}) world.spawn({{name='__wall', model=geo.plane(5, 3):rotate(vec3(90, 0, 0)), material=m, pos=vec3(0, 1.5, 1.6), rot=vec3(0, 180, 0)}}) end)()"))?;
                 render_views(e, &[View::At { pos: [0.6, 1.3, -3.4], look: [0.05, 0.55, 0.0] }], None, a.size.map_or(uvec2(960, 540), UVec2::from), a.high, None)?.into_iter().map(|(_, i)| (name.to_string(), i)).collect()
@@ -711,7 +719,7 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 { let mut s = e.world().resource_mut::<EnvState>(); s.env = env::Env { sky: env::SkyKind::Color(Vec3::splat(0.05)), tonemap: bevy::core_pipeline::tonemapping::Tonemapping::None, bloom: 0.0, ..old }; s.dirty = true; }
                 render_views(e, &[View::At { pos: [0.0, 0.0, -2.05], look: [0.0, 0.0, 0.0] }], None, a.size.map_or(uvec2(1500, 520), UVec2::from), a.high, None)?
             }
-            k => return Err(format!("cannot preview \"{k}\"; use models, materials, textures, prefabs, anims, fx or files. Spawn anything else with exec and look at the scene")),
+            k => return Err(format!("cannot preview \"{k}\"; use models, materials, textures, prefabs, anims, fx, sounds or files. Spawn anything else with exec and look at the scene")),
         };
         r.sheet(shots);
         Ok(())

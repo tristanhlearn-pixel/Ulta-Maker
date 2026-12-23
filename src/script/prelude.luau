@@ -564,6 +564,65 @@ function world.loadSave(name) return E.loadSave(name) end
 function world.timeScale(s) E.timeScale(s) end
 function world.screen() return E.screenSize() end
 
+---------------------------------------------------------------- sound
+local Sound = {}
+Sound.__index = Sound
+function Sound:stop(fade) E.soundCtl(self.id, fade or 0.05) end
+function Sound:volume(v) E.soundCtl(self.id, nil, v) return self end
+function Sound:pitch(p) E.soundCtl(self.id, nil, nil, p) return self end
+-- world.sound("shot", {pos=, parent=, volume=1, pitch=1, loop=, fade=}). Without pos or parent it plays flat, for UI and music.
+function world.sound(what, o)
+	o = o or {}
+	check("sound options", o, set("pos", "parent", "volume", "pitch", "loop", "fade", "vary"))
+	local pitch = o.pitch or 1
+	if o.vary then pitch *= 1 + (noise.perlin(vec3(now * 91.7, frame * 0.37, 1)) * o.vary) end
+	return setmetatable({ id = E.sound(what, o.pos, o.parent and o.parent.id, o.volume or 1, pitch, o.loop, o.fade or 0) }, Sound)
+end
+function world.volume(v) E.masterVolume(v) end
+
+---------------------------------------------------------------- interface
+world.ui = {}
+-- Shows a screen from a table of elements; ui.set(name, nil) removes it.
+function world.ui.set(name, t) E.ui(name, t) end
+-- Changes one element by id, e.g. ui.update("hud", "ammo", {text = "12"}).
+function world.ui.update(name, id, t) E.uiUpdate(name, id, t) end
+
+---------------------------------------------------------------- navigation
+local Nav = {}
+Nav.__index = Nav
+-- Builds a walkable map from the static colliders in a box: {center=, size=, cell=, radius=, height=, step=, slope=, ignore=layers}.
+-- Physics needs a step after spawning, so inside a scene use world.after(0, ...).
+function world.nav(o) local id, n = E.nav(o or {}) return setmetatable({ id = id, cells = n }, Nav) end
+function Nav:path(a, b) return E.navPath(self.id, a, b) end
+function Nav:snap(p, reach) return E.navSnap(self.id, p, reach or 5) end
+local navRng = rng(99)
+function Nav:random(p, r) return E.navRandom(self.id, p, r, function() return navRng:next() end) end
+-- Follows a path to a moving target. Call :step(entity, goal, dt) each frame; it returns a flat direction to walk.
+local Agent = {}
+Agent.__index = Agent
+function Nav:agent(o) o = o or {} return setmetatable({ nav = self, every = o.repath or 0.4, near = o.arrive or 0.4, apart = o.separation or 0.9, tag = o.avoid, at = -10, i = 2 }, Agent) end
+function Agent:step(e, goal, dt)
+	local p = e.pos
+	if now - self.at > self.every and (not self.goal or V.magnitude(goal - self.goal) > 0.5 or not self.path) then
+		self.at = now + noise.perlin(vec3(e.id % 977, 0.5, 0.5)) * 0.1
+		self.goal, self.path, self.i = goal, self.nav:path(p, goal), 2
+	end
+	local dir = zero
+	local path = self.path
+	if path and path[self.i] then
+		while path[self.i + 1] and V.magnitude((path[self.i] - p):flat()) < 0.45 do self.i += 1 end
+		local d = (path[self.i] - p):flat()
+		if V.magnitude(d) > (if path[self.i + 1] then 0.1 else self.near) then dir = d:unit() end
+	end
+	if self.tag then
+		for _, o in world.near(p, self.apart, self.tag) do
+			if o ~= e then local d = (p - o.pos):flat() local m = V.magnitude(d) dir += (if m > 0.01 then d / m else vec3(1, 0, 0)) * (1 - m / self.apart) * 1.2 end
+		end
+	end
+	return if V.magnitude(dir) > 1 then dir:unit() else dir
+end
+function Agent:arrived(e) return self.goal ~= nil and V.magnitude((e.pos - self.goal):flat()) <= self.near + 0.2 end
+
 ---------------------------------------------------------------- terrain
 local Terrain = {}
 Terrain.__index = Terrain
@@ -757,6 +816,7 @@ local function tick(dt)
 	sweep(scripts)
 	for _, u in table.clone(updates) do if not u.dead and not guard("onUpdate", u.f, dt) then u.dead = true end end
 	sweep(updates)
+	for _, c in E.uiClicks() do world.emit("ui", c[1], c[2]) end
 	if cam.rig and not guard("camera rig", cam.rig, cam, dt) then cam.rig = nil end
 	local s = cam._shake
 	if s > 0.001 then

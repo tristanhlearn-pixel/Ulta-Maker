@@ -40,6 +40,7 @@ bytemuck = { version = "1", features = ["derive"] }
 wgpu = { version = "30", default-features = false, features = ["wgsl"] }
 gltf = { version = "1.4", features = ["names", "extras", "utils", "KHR_materials_emissive_strength"] }
 kira = "0.12"
+mint = "0.5"
 
 [dev-dependencies]
 tempfile = "3"

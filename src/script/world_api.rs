@@ -93,6 +93,9 @@ pub fn reset(world: &mut World) {
     world.insert_resource(Shapes::default());
     world.resource_mut::<crate::post::Effects>().list.clear();
     crate::terrain::unload(world);
+    crate::ui::reset(world);
+    crate::audio::silence(world);
+    world.insert_resource(crate::nav::Navs::default());
     world.insert_resource(crate::fx::Cache::default());
     world.insert_resource(Gravity(Vec3::NEG_Y * 19.62));
 }
@@ -583,6 +586,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     f!("alive", |_, i: f64| with(|w| Ok(ent(w, i).is_ok())));
     f!("clear", |_, ()| with(|w| {
         crate::terrain::unload(w);
+        crate::ui::reset(w);
+        w.insert_resource(crate::nav::Navs::default());
         let old: Vec<Entity> = w.query_filtered::<Entity, (With<Owned>, Without<ChildOf>)>().iter(w).collect();
         old.into_iter().for_each(|e| { w.despawn(e); });
         w.resource_mut::<Contacts>().0.clear();
@@ -856,6 +861,39 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     }));
     f!("screenSize", |_, ()| with(|w| { let c = w.query_filtered::<&Camera, With<MainCamera>>().single(w).map_err(LuaError::external)?; let s = c.logical_viewport_size().unwrap_or(vec2(1280.0, 720.0)); Ok(V3(s.extend(0.0))) }));
     f!("env", |_, t: LuaTable| with(|w| set_env(w, t)));
+    // Sound
+    f!("sound", |_, (n, pos, follow, vol, pitch, looped, fade): (LuaValue, Option<V3>, Option<f64>, f32, f32, Option<bool>, f32)| with(|w| {
+        let (name, c) = match &n { LuaValue::String(s) => { let s = s.to_string_lossy(); let c = crate::audio::clip(w, &s)?; (s, c) } LuaValue::Table(t) => ("inline".into(), crate::audio::inline(w, "inline sound", t)?), v => return err(format!("sound: expected a name or definition, got {}", describe(v))) };
+        let e = match follow { Some(f) => Some(ent(w, f)?), None => None };
+        let p = pos.map(|p| p.0).or_else(|| e.map(|e| world_tf(w, e).translation.into()));
+        Ok(crate::audio::play(w, &name, &c, p, e, vol, pitch, looped, fade))
+    }));
+    f!("soundCtl", |_, (i, stop, vol, pitch): (u32, Option<f32>, Option<f32>, Option<f32>)| with(|w| { crate::audio::control(w, i, stop, vol, pitch); Ok(()) }));
+    f!("masterVolume", |_, v: f32| with(|w| { w.resource_mut::<crate::audio::Sounds>().volume = v.clamp(0.0, 4.0); Ok(()) }));
+    // Interface
+    f!("ui", |_, (s, t): (String, Option<LuaTable>)| with(|w| crate::ui::set(w, &s, t)));
+    f!("uiUpdate", |_, (s, i, t): (String, String, LuaTable)| with(|w| crate::ui::update(w, &s, &i, t)));
+    f!("uiClicks", |_, ()| with(|w| Ok(std::mem::take(&mut w.resource_mut::<crate::ui::Ui>().clicks).into_iter().map(|c| vec![c.0, c.1]).collect::<Vec<_>>())));
+    // Navigation
+    f!("nav", |_, t: LuaTable| with(|w| {
+        let o = Opts::new(Some(t), "nav");
+        let (c, s) = (o.v3("center", Vec3::ZERO)?, o.v3("size", vec3(60.0, 20.0, 60.0))?);
+        let st = crate::nav::Settings { min: c - s * 0.5, max: c + s * 0.5, cell: o.f("cell", 0.5)?.max(0.1), radius: o.f("radius", 0.35)?, height: o.f("height", 1.8)?, step: o.f("step", 0.4)?, slope: o.f("slope", 48.0)? };
+        let ignore = { let m = o.get("ignore")?; match m { Some(m) => mask(w, Some(m))?, None => 0 } };
+        o.finish()?;
+        let mut f = SpatialQueryFilter::from_mask(!ignore);
+        // Only fixed geometry counts; things that move are avoided at run time.
+        let skip: Vec<Entity> = w.query::<(Entity, &RigidBody, Has<Sensor>)>().iter(w).filter(|x| *x.1 != RigidBody::Static || x.2).map(|x| x.0).collect();
+        f.excluded_entities.extend(skip);
+        let g = w.resource_scope(|w, mut q: Mut<Queries>| -> LuaResult<_> { crate::nav::Grid::build(&q.space.get(w).map_err(LuaError::external)?, &f, &st).map_err(|e| LuaError::runtime(format!("nav: {e}"))) })?;
+        let n = g.cells();
+        let mut v = w.resource_mut::<crate::nav::Navs>();
+        v.0.push(g);
+        Ok((v.0.len(), n))
+    }));
+    f!("navPath", |_, (i, a, b): (usize, V3, V3)| with(|w| Ok(w.resource::<crate::nav::Navs>().0.get(i - 1).and_then(|g| g.path(a.0, b.0)).map(|p| p.into_iter().map(V3).collect::<Vec<_>>()))));
+    f!("navSnap", |_, (i, a, r): (usize, V3, f32)| with(|w| Ok(w.resource::<crate::nav::Navs>().0.get(i - 1).and_then(|g| g.snap(a.0, r)).map(V3))));
+    f!("navRandom", |_, (i, a, r, f): (usize, V3, f32, LuaFunction)| { let nums: Vec<f32> = (0..80).map(|_| f.call::<f32>(())).collect::<LuaResult<_>>()?; with(|w| { let mut k = 0; Ok(w.resource::<crate::nav::Navs>().0.get(i - 1).and_then(|g| g.random(a.0, r, &mut || { k += 1; nums[(k - 1) % nums.len()] })).map(V3)) }) });
     // Terrain
     f!("terrain", |lua, (name, t): (String, LuaTable)| with(|w| crate::terrain::load(w, lua, &name, t)));
     f!("terrainSettle", |_, ()| with(|w| { crate::terrain::settle(w); Ok(()) }));
