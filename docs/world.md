@@ -17,6 +17,7 @@ A scene returns a function `(world)` or a table: `env` (see environment), `terra
 | `light` | `{type="point"/"spot"/"rect", color, intensity, range, angle, softness, size, shadows}`; intensity 1 lights a surface 1 m away like full sun |
 | `script`, `scripts` | `"name"`, or `{ "a", b = {param = 1} }` |
 | `play`, `fx`, `sound` | start a clip, effect or sound attached to it |
+| `movable` | `true` keeps it out of baked light |
 | `children` | list of spawn tables, each may name a `prefab` |
 | `onHit(e, other, speed)`, `onTrigger(e, other)`, `onTriggerEnd`, `onAnim(e, event)`, `onDestroy(e)` | inline callbacks |
 

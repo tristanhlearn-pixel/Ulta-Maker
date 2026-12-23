@@ -38,9 +38,10 @@ assert(p.y == g:height(20, 30) + 1)
 g:flatten(vec3(60, 0, 60), 12, 8)               -- building pad: radius, soft edge
 g:road({ vec3(0, 0, 0), vec3(60, 0, 40), vec3(140, 0, 60) }, 6)
 g:crater(vec3(-30, 0, 10), 5, 2)
+g:clear(vec3(90, 0, 60), 20, 1.5)
 local n = g:normal(20, 30)
 ```
-Flatten and road calls also clear nothing: exclude vegetation from roads in the scatter `rule`, or place roads before players see them.
+`flatten` and `road` also remove scatter from the flat part. `g:clear(pos, radius, taller)` removes it anywhere; with `taller = 1.5`, trees go and grass stays.
 
 ## Sizing a world
 Water is a large plane with material `water` at sea level. Set fog so the far edge fades (`fog = 0.0004` at 5 km). Raise `shadowDistance` to 200-400 outdoors. Place landmarks, towns and encounters by hand with `world.spawn` on `g:snap(...)`. Thousands of the same model are cheap. Spawn detailed areas when the player comes near and destroy them when they leave:

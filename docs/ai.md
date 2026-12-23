@@ -7,7 +7,8 @@ world.spawn({ name = "floor", model = geo.box(30, 1, 30), pos = vec3(0, 49.5, 0)
 world.after(0.1, function()
 	world.grid = world.nav({ center = vec3(0, 52, 0), size = vec3(30, 8, 30), cell = 0.5 })
 	local path = world.grid:path(vec3(-10, 50, 0), vec3(10, 50, 5))     -- list of points or nil
-	local spot = world.grid:random(vec3(0, 50, 0), 10)
+	local spot = world.grid:random(vec3(0, 50, 0), 10)                  -- always reachable from the first point
+	local near = world.grid:snap(vec3(9, 50, 9), 3, vec3(0, 50, 0))     -- nearest walkable spot; the last argument asks for one reachable from there
 end)
 ```
 A moving agent: `local agent = grid:agent({ avoid = "enemy", arrive = 1.5 })`, then each frame `local dir = agent:step(e, goal, dt)` returns a direction for `e:walk(dir * speed)`; `agent:arrived(e)`.

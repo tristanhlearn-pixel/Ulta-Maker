@@ -47,6 +47,13 @@ Convincing effects layer a flash, a body, sparks, lingering smoke and a light. J
 ## Ribbons
 `world.trail(entity, {width, endWidth, life, color, material, offset, normal})`: tracers, sword arcs, tyre marks (`normal = vec3(0,1,0)`). It ends by itself when the entity is destroyed.
 
+## Decals
+`world.decal{texture, pos, normal, size, depth, rotate, parent, life}` projects a texture onto whatever is there: bullet holes, stains, posters, road markings. Its alpha is the shape and its normal map dents the surface.
+```lua run
+world.texture("hole_doc", { size = 128, clamp = true, relief = 0.1, code = [[ let r = length(uv * 2.0 - 1.0); s.albedo = vec3<f32>(0.03); s.alpha = smoothstep(0.9, 0.6, r); s.height = smoothstep(0.2, 0.9, r); ]] })
+world.decal({ texture = "hole_doc", pos = vec3(0, 1, -2), normal = vec3(0, 0, 1), size = vec2(0.2), life = 20 })
+```
+
 ## Destruction
 `world.shatter(entity, {pieces, at, power, inner, life})` replaces an entity with physical chunks cut from its own shape. `world.explode(pos, radius, power)` pushes bodies and calls `onExplosion`.
 

@@ -23,6 +23,10 @@ Units: metres, seconds, degrees, kilograms. Y is up, -Z is forward, X is right. 
 3. `play` with scripted input and `expect` checks for behaviour.
 4. `project check` before finishing: it builds every asset, used or not.
 
+If the user has the editor open (`./ultra edit mygame`), pass `live: true` to `inspect`, `look` or `exec` to work in their window. `inspect` then starts with what they have selected and any changes they made by hand; write those into the files.
+
+To test a whole game, write a small bot in Luau that plays by the player's rules and run it with `play`; `games/blacksite/lib/bot.luau` is an example.
+
 Errors name the file and line. An unknown option is always an error that lists the valid ones, so guessing an option name is cheap.
 
 ## A whole small game
@@ -64,6 +68,9 @@ return { masks = true, build = function(p)
 	return b:select("all"):bevel(0.012):geo():mat("#8a6238 rough=0.8")
 end }
 ```
+
+## Games to learn from
+`games/blacksite` realistic first-person shooter: weapon handling, squad and enemy AI, baked interiors, body-cam look. `games/neon` top-down waves: many lights, wet streets, upgrades. `games/longshadow` open world: large terrain, day cycle, gliding, melee, animals.
 
 ## Where to read next
 `world` entities, scripts, time, events · `models` · `materials` · `textures` · `animation` · `effects` particles, trails, screen effects · `terrain` big worlds · `environment` sky, light, image look · `physics` · `controls` input and cameras · `audio` · `ui` · `ai` navigation · `performance`

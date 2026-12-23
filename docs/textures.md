@@ -10,6 +10,7 @@
 | `relief` (0.02), `clamp` | normal strength; `true` for cards that must not wrap |
 | `code`, `functions`, `uniforms` | the program |
 | `inputs = { photo = "files/a.png" }` | images readable as `photo(uv)` |
+| `text = { sign = { text = "EXIT", res = {512, 128}, size = 0.7, align = 0.5 } }` | lettering, readable as `sign(uv).x`: signs, labels, stencils, screens |
 | `albedo normal orm emissive height` | image files instead of code; ORM is occlusion, roughness, metal |
 
 Use the `t...` noise functions with whole-number frequencies, or seams will show.

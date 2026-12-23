@@ -12,6 +12,8 @@ pub struct Grid {
     floors: Vec<Vec<f32>>,
     /// Links to the eight neighbours: floor index + 1, or 0 for none.
     links: Vec<Vec<[u8; 8]>>,
+    /// Which connected area each floor belongs to. No path leads from one area to another.
+    area: Vec<Vec<u32>>,
     step: f32,
 }
 
@@ -36,7 +38,7 @@ impl Grid {
         // The agent's body, lifted off the ground so slopes and steps do not count as walls.
         let body = Collider::capsule(s.radius * 0.9, (s.height - s.step - 2.0 * s.radius).max(0.05));
         let lift = s.step + (s.height - s.step) * 0.5;
-        let mut g = Grid { min: s.min, cell: s.cell, n, floors: vec![], links: vec![], step: s.step };
+        let mut g = Grid { min: s.min, cell: s.cell, n, floors: vec![], links: vec![], area: vec![], step: s.step };
         for z in 0..n.y {
             for x in 0..n.x {
                 let (px, pz) = (s.min.x + (x as f32 + 0.5) * s.cell, s.min.z + (z as f32 + 0.5) * s.cell);
@@ -53,6 +55,7 @@ impl Grid {
             }
         }
         g.link();
+        g.label();
         Ok(g)
     }
 
@@ -73,6 +76,30 @@ impl Grid {
             .collect();
     }
 
+    fn label(&mut self) {
+        // Union-find over the links.
+        let start: Vec<u32> = self.floors.iter().scan(0u32, |n, f| { let s = *n; *n += f.len() as u32; Some(s) }).collect();
+        let mut up: Vec<u32> = (0..self.cells() as u32).collect();
+        fn root(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i { up[i as usize] = up[up[i as usize] as usize]; i = up[i as usize]; }
+            i
+        }
+        for i in 0..self.links.len() {
+            for (f, l) in self.links[i].iter().enumerate() {
+                for (d, k) in l.iter().enumerate().filter(|x| *x.1 != 0) {
+                    let j = (i as i32 + DIRS[d].x + DIRS[d].y * self.n.x) as usize;
+                    let (a, b) = (root(&mut up, start[i] + f as u32), root(&mut up, start[j] + *k as u32 - 1));
+                    up[a.max(b) as usize] = a.min(b);
+                }
+            }
+        }
+        self.area = (0..self.floors.len()).map(|i| (0..self.floors[i].len() as u32).map(|f| root(&mut up, start[i] + f)).collect()).collect();
+    }
+
+    fn area_of(&self, k: (usize, u8)) -> u32 {
+        self.area[k.0][k.1 as usize]
+    }
+
     pub fn cells(&self) -> usize {
         self.floors.iter().map(|f| f.len()).sum()
     }
@@ -84,6 +111,10 @@ impl Grid {
 
     /// Nearest walkable spot, searching outward.
     fn nearest(&self, p: Vec3, reach: f32) -> Option<(usize, u8)> {
+        self.nearest_in(p, reach, None)
+    }
+
+    fn nearest_in(&self, p: Vec3, reach: f32, area: Option<u32>) -> Option<(usize, u8)> {
         let c = ((p - self.min) / self.cell).floor();
         let (cx, cz) = (c.x as i32, c.z as i32);
         for r in 0..=(reach / self.cell).ceil() as i32 {
@@ -93,28 +124,34 @@ impl Grid {
                 let q = ivec2(cx + x, cz + z);
                 if q.cmplt(IVec2::ZERO).any() || q.cmpge(self.n).any() { continue; }
                 let i = (q.x + q.y * self.n.x) as usize;
-                for f in 0..self.floors[i].len() { let d = self.pos((i, f as u8)).distance_squared(p); if best.is_none_or(|b| d < b.0) { best = Some((d, (i, f as u8))); } }
+                for f in 0..self.floors[i].len() { if area.is_some_and(|a| a != self.area[i][f]) { continue; } let d = self.pos((i, f as u8)).distance_squared(p); if best.is_none_or(|b| d < b.0) { best = Some((d, (i, f as u8))); } }
             } }
             if let Some(b) = best { return Some(b.1); }
         }
         None
     }
 
-    pub fn snap(&self, p: Vec3, reach: f32) -> Option<Vec3> {
-        self.nearest(p, reach).map(|k| self.pos(k))
+    /// `from`: only spots that can be walked to from there.
+    pub fn snap(&self, p: Vec3, reach: f32, from: Option<Vec3>) -> Option<Vec3> {
+        let area = match from { Some(f) => Some(self.area_of(self.nearest(f, 4.0)?)), None => None };
+        self.nearest_in(p, reach, area).map(|k| self.pos(k))
     }
 
-    /// A walkable point within `r` of `p`, or nothing after a fair number of tries.
+    /// A point within `r` of `p` that can be walked to from `p`, or nothing after a fair number of tries.
     pub fn random(&self, p: Vec3, r: f32, rnd: &mut impl FnMut() -> f32) -> Option<Vec3> {
+        let area = self.area_of(self.nearest(p, 4.0)?);
         for _ in 0..40 {
             let (a, d) = (rnd() * std::f32::consts::TAU, rnd().sqrt() * r);
-            if let Some(k) = self.nearest(p + vec3(a.cos() * d, 0.0, a.sin() * d), self.cell) { return Some(self.pos(k)); }
+            if let Some(k) = self.nearest_in(p + vec3(a.cos() * d, 0.0, a.sin() * d), self.cell, Some(area)) { return Some(self.pos(k)); }
         }
         None
     }
 
     pub fn path(&self, a: Vec3, b: Vec3) -> Option<Vec<Vec3>> {
-        let (s, e) = (self.nearest(a, 4.0)?, self.nearest(b, 4.0)?);
+        let e = self.nearest(b, 4.0)?;
+        // Someone pressed against a wall may be closest to the other side of it.
+        let s = self.nearest_in(a, 1.5, Some(self.area_of(e))).or_else(|| self.nearest(a, 4.0))?;
+        if self.area_of(s) != self.area_of(e) { return None; }
         let goal = self.pos(e);
         #[derive(PartialEq)]
         struct Open(f32, (usize, u8));

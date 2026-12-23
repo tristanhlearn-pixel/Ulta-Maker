@@ -65,6 +65,7 @@ pub fn import(world: &mut World, path: &Path, id: &str, scale: f32) -> LuaResult
     let mut skeleton = None;
     let mut joint_of = std::collections::HashMap::new();
     let parents: std::collections::HashMap<usize, usize> = doc.nodes().flat_map(|n| n.children().map(move |c| (c.index(), n.index())).collect::<Vec<_>>()).collect();
+    let mut to_model = bevy::math::Affine3A::IDENTITY;
     if let Some(skin) = doc.skins().next() {
         let joints: Vec<gltf::Node> = skin.joints().collect();
         let ibm: Vec<Mat4> = match skin.reader(|b| Some(&buffers[b.index()])).read_inverse_bind_matrices() { Some(m) => m.map(|m| Mat4::from_cols_array_2d(&m)).collect(), None => vec![Mat4::IDENTITY; joints.len()] };
@@ -97,6 +98,15 @@ pub fn import(world: &mut World, path: &Path, id: &str, scale: f32) -> LuaResult
         let g = s.rest_model();
         for i in 0..s.names.len() {
             s.tips[i] = (0..s.names.len()).find(|c| s.parents[*c] == Some(i)).map_or(g[i].translation.into(), |c| g[c].translation.into());
+        }
+        // Vertices are stored in whatever space the file was authored in: centimetres, Z up and so
+        // on. Moving them by the root's own transform puts them in model space, where bounds and
+        // colliders are right, and the opposite change to the bind matrices keeps the pose exact.
+        let m = g[0] * bevy::math::Affine3A::from_mat4(s.inverse_bind[0]);
+        if m.matrix3.determinant().abs() > 1e-12 {
+            let inv = Mat4::from(m.inverse());
+            s.inverse_bind.iter_mut().for_each(|b| *b *= inv);
+            to_model = m;
         }
         skeleton = Some(Arc::new(s));
     }
@@ -135,6 +145,7 @@ pub fn import(world: &mut World, path: &Path, id: &str, scale: f32) -> LuaResult
         }
         let i = nodes.len();
         let skinned = geo.is_skinned();
+        if skinned { geo.transform(to_model); }
         // Skinned vertices are already in skeleton space.
         nodes.push((n.name().unwrap_or("node").into(), if skinned { None } else { Some(parent) }, if skinned { Transform::IDENTITY } else { tf(&n) }, geo));
         stack.extend(n.children().map(|c| (c, i)));

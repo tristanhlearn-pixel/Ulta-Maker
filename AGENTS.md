@@ -19,4 +19,6 @@ Without MCP, the same tools work from a shell: `./ultra look mygame '{"asset":"m
 - `src/{mat,tex,fx,post,terrain,env,anim,audio,ui,nav}.rs`: one system each.
 - Bevy is pinned to 0.20; its source in `~/.cargo/registry` is the reliable reference.
 - New options go through `Opts` so typos are reported, and get a line in `docs/`. Code samples in `docs/` marked `run` or `file=` are executed by `cargo test`, so keep them working.
+- Tests: `cargo test -p ugeo` (geometry), `cargo test --test engine` (tools, manual samples), `cargo test --test games` (bots play every shipped game to the end; several minutes). Run the last one after touching scripts, physics or navigation.
+- Finished models are cached in `.ultra/cache`. Raise `Shape::VERSION` in `src/script/assets.rs` when the way meshes are built changes.
 - Without a GPU the first render takes 10-30 s while shaders compile on the CPU. That is normal.

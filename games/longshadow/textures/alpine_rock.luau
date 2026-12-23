@@ -1,7 +1,7 @@
 -- Layered gneiss: tilted strata, broken ledges, lichen, water-black streaks.
 return { size = 2048, relief = 0.06, code = [[
 	let w = vec2<f32>(tfbm(uv, 3.0, 6), tfbm(uv + 0.5, 3.0, 6)); let y = uv.y + w.x * 0.10 + uv.x * 0.0; let st = tnoise(vec2<f32>(uv.x * 0.5, y), 14.0) + tnoise(vec2<f32>(uv.x * 0.5, y) + 0.3, 40.0) * 0.5; let c1 = tcells(uv + w * 0.10, 7.0); let c2 = tcells(uv + w * 0.12 + 0.4, 19.0); let n = tfbm(uv, 40.0, 5); let mid = tfbm(uv + 0.2, 8.0, 6); let r = tridged(uv + w * 0.06, 5.0, 6);
-	let blockh = smoothstep(0.0, 0.10, c1.y) * (0.5 + c1.w * 0.5); let small = smoothstep(0.0, 0.08, c2.y) * (0.5 + c2.w * 0.5); s.height = sat(0.18 + blockh * 0.34 + small * 0.14 + st * 0.10 + r * 0.16 + n * 0.08);
+	let gap = smoothstep(-0.05, 0.25, tfbm(uv + 0.9, 4.0, 5)); let blockh = mix(0.8, smoothstep(0.0, 0.10, c1.y), gap) * (0.5 + c1.w * 0.5); let small = mix(0.8, smoothstep(0.0, 0.08, c2.y), gap * 0.7) * (0.5 + c2.w * 0.5); s.height = sat(0.18 + blockh * 0.34 + small * 0.14 + st * 0.10 + r * 0.16 + n * 0.08);
 	var c = mix(srgb(0.33, 0.32, 0.31), srgb(0.58, 0.56, 0.53), sat(s.height * 1.1 + mid * 0.3 - 0.05)); c = mix(c, srgb(0.52, 0.45, 0.37), smoothstep(0.1, 0.5, tfbm(uv + 0.6, 4.0, 6)) * 0.5); c = mix(c, srgb(0.30, 0.31, 0.33), smoothstep(0.1, 0.5, st) * 0.35);
 	let li = smoothstep(0.24, 0.32, tfbm(uv + 0.8, 14.0, 6)) * smoothstep(0.35, 0.6, s.height); c = mix(c, mix(srgb(0.60, 0.62, 0.50), srgb(0.62, 0.52, 0.27), step(0.7, c2.z)), li * 0.55); let wet = smoothstep(0.1, 0.5, tfbm(vec2<f32>(uv.x, uv.y * 0.125), 24.0, 4)); c *= 1.0 - wet * 0.4;
 	c *= 0.55 + s.height * 0.75 + n * 0.12; s.albedo = c; s.rough = sat(0.9 - wet * 0.25 + n * 0.1); s.ao = sat(0.35 + s.height * 1.0); ]] }

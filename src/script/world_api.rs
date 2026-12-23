@@ -944,7 +944,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         Ok((v.0.len(), n))
     }));
     f!("navPath", |_, (i, a, b): (usize, V3, V3)| with(|w| Ok(w.resource::<crate::nav::Navs>().0.get(i - 1).and_then(|g| g.path(a.0, b.0)).map(|p| p.into_iter().map(V3).collect::<Vec<_>>()))));
-    f!("navSnap", |_, (i, a, r): (usize, V3, f32)| with(|w| Ok(w.resource::<crate::nav::Navs>().0.get(i - 1).and_then(|g| g.snap(a.0, r)).map(V3))));
+    f!("navSnap", |_, (i, a, r, from): (usize, V3, f32, Option<V3>)| with(|w| Ok(w.resource::<crate::nav::Navs>().0.get(i - 1).and_then(|g| g.snap(a.0, r, from.map(|v| v.0))).map(V3))));
     f!("navRandom", |_, (i, a, r, f): (usize, V3, f32, LuaFunction)| { let nums: Vec<f32> = (0..80).map(|_| f.call::<f32>(())).collect::<LuaResult<_>>()?; with(|w| { let mut k = 0; Ok(w.resource::<crate::nav::Navs>().0.get(i - 1).and_then(|g| g.random(a.0, r, &mut || { k += 1; nums[(k - 1) % nums.len()] })).map(V3)) }) });
     // Terrain
     f!("terrain", |lua, (name, t): (String, LuaTable)| with(|w| crate::terrain::load(w, lua, &name, t)));
@@ -955,6 +955,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         w.insert_resource(t);
         r.map(Some).map_err(LuaError::runtime)
     }));
+    f!("clearScatter", |_, (a, b, r, tall): (V3, V3, f32, f32)| with(|w| crate::terrain::clear(w, a.0, b.0, r, tall).map_err(LuaError::runtime)));
     f!("stamp", |_, (a, b, r, soft, crater): (V3, V3, f32, f32, Option<f32>)| with(|w| crate::terrain::stamp(w, a.0, b.0, r, soft, crater).map_err(LuaError::runtime)));
     // Effects
     f!("fxDef", |lua, (name, t): (String, LuaTable)| with(|w| { let d = crate::fx::parse(w, lua, &name, t)?; let mut c = w.resource_mut::<crate::fx::Cache>(); c.defs.entry(String::new()).or_default().push(d); Ok(c.defs[""].len()) }));

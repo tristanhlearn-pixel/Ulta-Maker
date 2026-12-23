@@ -599,7 +599,7 @@ Nav.__index = Nav
 -- Physics needs a step after spawning, so inside a scene use world.after(0, ...).
 function world.nav(o) local id, n = E.nav(o or {}) return setmetatable({ id = id, cells = n }, Nav) end
 function Nav:path(a, b) return E.navPath(self.id, a, b) end
-function Nav:snap(p, reach) return E.navSnap(self.id, p, reach or 5) end
+function Nav:snap(p, reach, from) return E.navSnap(self.id, p, reach or 5, from) end
 local navRng = rng(99)
 function Nav:random(p, r) return E.navRandom(self.id, p, r, function() return navRng:next() end) end
 -- Follows a path to a moving target. Call :step(entity, goal, dt) each frame; it returns a flat direction to walk.
@@ -642,13 +642,15 @@ end
 function Terrain:snap(p, up) return vec3(p.x, E.ground(p.x, p.z) + (up or 0), p.z) end
 function Terrain:crater(p, radius, depth) E.stamp(p, p, radius, radius * 0.5, depth or radius * 0.4) end
 -- Levels a round pad at p.y (or the current ground height when p.y is 0 and `keep` is not set).
-function Terrain:flatten(p, radius, soft, keep) if p.y == 0 and not keep then p = self:snap(p) end E.stamp(p, p, radius, soft or radius * 0.6) end
+function Terrain:flatten(p, radius, soft, keep) if p.y == 0 and not keep then p = self:snap(p) end E.stamp(p, p, radius, soft or radius * 0.6) E.clearScatter(p, p, radius, 0) end
+-- Removes scatter around a point. `taller` spares anything lower, such as grass under felled trees.
+function Terrain:clear(p, radius, taller) E.clearScatter(p, p, radius, taller or 0) end
 -- Grades a road through points; heights follow the ground, smoothed. Returns the centre line.
 function Terrain:road(points, width, soft)
 	local line = geo.spline(points, math.max(8, #points * 6))
 	for i, p in line do line[i] = self:snap(p) end
 	for _ = 1, 6 do local n = table.clone(line) for i = 2, #line - 1 do n[i] = line[i]:withY((line[i - 1].y + line[i].y * 2 + line[i + 1].y) / 4) end line = n end
-	for i = 1, #line - 1 do E.stamp(line[i], line[i + 1], width / 2, soft or width) end
+	for i = 1, #line - 1 do E.stamp(line[i], line[i + 1], width / 2, soft or width) E.clearScatter(line[i], line[i + 1], width / 2 + 0.3, 0) end
 	return line
 end
 -- Loads terrains/<name>.luau or an inline definition.

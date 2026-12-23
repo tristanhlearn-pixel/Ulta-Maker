@@ -7,13 +7,18 @@ Models, textures, materials, animation, particles, sound and gameplay are all pl
 ## Set up
 1. Install [Rust](https://rustup.rs). On Linux also: `sudo apt install clang mold libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev`
 2. Build once: `cargo build --release` (the first build takes several minutes)
-3. Play the sample: `./ultra play blacksite` (Windows: `ultra play blacksite`)
+3. Play one of the samples (on Windows, leave off the `./`):
+   - `./ultra play blacksite`: realistic body-cam shooter, forest and derelict facility
+   - `./ultra play longshadow`: open world with gliding, wolves and a moving sun
+   - `./ultra play neon`: top-down waves in a rain-soaked city
 
 A GPU with Vulkan, Metal or DirectX 12 is needed for real-time speed.
 
 ## Use it with an agent
 **Claude Code**: run `claude` in this folder and approve the `ultra` server when asked.
 **Codex**: run `codex` in this folder and trust the project. It reads `.codex/config.toml`.
+
+On Windows, change the command in `.mcp.json` to `"cmd"` with `"args": ["/c", "ultra.cmd", "mcp"]`, and the same in `.codex/config.toml`.
 
 Then ask for what you want: *"Make a top-down shooter in a flooded city at night"*, *"the oak looks flat, give it more branches"*.
 

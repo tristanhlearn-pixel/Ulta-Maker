@@ -79,6 +79,8 @@ pub struct Terrain {
     heights: HashMap<(i32, i32), Arc<Vec<f32>>>,
     ground: HashMap<(i32, i32), Entity>,
     stamps: Vec<Stamp>,
+    /// Strips kept free of scatter: ends, radius, and the plant height from which it applies.
+    clears: Vec<(Vec2, Vec2, f32, f32)>,
     /// Bumped when stamps change, so results computed before are thrown away.
     version: u32,
     dirty: HashSet<Key>,
@@ -484,11 +486,14 @@ fn scatter(w: &mut World, t: &mut Terrain, cam: Vec3, block: bool) -> Result<boo
                 continue;
             }
             let o = vec3(c.0 as f32 * y.cell, 0.0, c.1 as f32 * y.cell);
+            let tall = y.model.max.y - y.model.min.y;
+            let clears: Vec<_> = t.clears.iter().filter(|q| { let (lo, hi) = (q.0.min(q.1) - q.2, q.0.max(q.1) + q.2); o.xz().cmplt(hi).all() && (o.xz() + y.cell).cmpgt(lo).all() }).copied().collect();
             let items: Vec<Transform> = (0..y.count as usize)
                 .filter_map(|i| {
                     let k = (i + ci * y.count as usize) * 2;
                     let (p, n) = (Vec4::from(v[k]), Vec4::from(v[k + 1]));
-                    (p.w > 0.0).then(|| {
+                    let bare = clears.iter().any(|(a, b, r, h)| { let (d, q) = (*b - *a, p.xz() - *a); let k = (q.dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0); tall * p.w >= *h && (q - d * k).length_squared() < r * r });
+                    (p.w > 0.0 && !bare).then(|| {
                         let up = Quat::IDENTITY.slerp(Quat::from_rotation_arc(Vec3::Y, n.truncate().normalize_or(Vec3::Y)), y.align);
                         Transform { translation: p.truncate() - o - up * Vec3::Y * y.sink * p.w, rotation: up * Quat::from_rotation_y(n.w), scale: Vec3::splat(p.w) }
                     })
@@ -755,11 +760,28 @@ pub fn load(w: &mut World, lua: &Lua, name: &str, def: LuaTable) -> LuaResult<()
     }
     let collide = o.flag("collide", true)?;
     o.finish()?;
-    w.insert_resource(Terrain { size, cells, detail, view, src: Arc::new(src), user: user_v, map: Arc::new(map), map_res: res, material: Some(material), cam_slot, collide, tiles: default(), target: vec![], jobs: vec![], heights: default(), ground: default(), stamps: vec![], version: 0, dirty: default(), layers, plots: default(), plot_jobs: vec![], material_id: name.into() });
+    w.insert_resource(Terrain { size, cells, detail, view, src: Arc::new(src), user: user_v, map: Arc::new(map), map_res: res, material: Some(material), cam_slot, collide, tiles: default(), target: vec![], jobs: vec![], heights: default(), ground: default(), stamps: vec![], clears: vec![], version: 0, dirty: default(), layers, plots: default(), plot_jobs: vec![], material_id: name.into() });
     Ok(())
 }
 
 /// Changes the ground: craters, levelled pads and roads. Only the affected tiles are rebuilt.
+/// Keeps scatter taller than `tall` metres away from a strip between two points.
+pub fn clear(w: &mut World, a: Vec3, b: Vec3, radius: f32, tall: f32) -> Result<(), String> {
+    let Some(mut t) = w.remove_resource::<Terrain>() else { return Err("there is no terrain".into()) };
+    t.clears.push((a.xz(), b.xz(), radius, tall));
+    t.version += 1;
+    drop_plots(w, &mut t, a.xz().min(b.xz()) - radius, a.xz().max(b.xz()) + radius);
+    w.insert_resource(t);
+    Ok(())
+}
+
+/// Removes scatter in an area; it grows back under the current rules.
+fn drop_plots(w: &mut World, t: &mut Terrain, lo: Vec2, hi: Vec2) {
+    let hit = |o: Vec2, s: f32| o.cmplt(hi).all() && (o + s).cmpgt(lo).all();
+    let plots: Vec<(usize, i32, i32)> = t.plots.keys().filter(|k| { let c = t.layers[k.0].cell; hit(vec2(k.1 as f32, k.2 as f32) * c, c) }).copied().collect();
+    for k in plots { if let Some(Some(c)) = t.plots.get(&k) { let r = c.root; w.despawn(r); t.plots.remove(&k); } }
+}
+
 pub fn stamp(w: &mut World, a: Vec3, b: Vec3, radius: f32, soft: f32, crater: Option<f32>) -> Result<(), String> {
     let Some(mut t) = w.remove_resource::<Terrain>() else { return Err("there is no terrain".into()) };
     t.stamps.push(Stamp { a: a.extend(0.0).to_array(), b: b.extend(0.0).to_array(), k: [radius, soft, if crater.is_some() { 0.0 } else { 1.0 }, crater.unwrap_or(0.0)] });
@@ -773,8 +795,7 @@ pub fn stamp(w: &mut World, a: Vec3, b: Vec3, radius: f32, soft: f32, crater: Op
     t.heights.retain(|k, _| !hit(vec2(k.0 as f32, k.1 as f32) * s, s));
     let g: Vec<(i32, i32)> = t.ground.keys().filter(|k| hit(vec2(k.0 as f32, k.1 as f32) * s, s)).copied().collect();
     for k in g { w.despawn(t.ground.remove(&k).unwrap()); }
-    let plots: Vec<(usize, i32, i32)> = t.plots.keys().filter(|k| { let c = t.layers[k.0].cell; hit(vec2(k.1 as f32, k.2 as f32) * c, c) }).copied().collect();
-    for k in plots { if let Some(Some(c)) = t.plots.get(&k) { let r = c.root; w.despawn(r); t.plots.remove(&k); } }
+    drop_plots(w, &mut t, lo, hi);
     w.insert_resource(t);
     Ok(())
 }

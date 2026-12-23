@@ -1,0 +1,1 @@
+return { texture = "timber_h", size = 1.2, rough = 1, surface = [[ s.albedo *= mix(0.4, 1.0, smoothstep(0.2, 0.9, c.ao)) * vec3<f32>(0.62, 0.59, 0.56); s.albedo = mix(s.albedo, s.albedo * 1.7, smoothstep(0.62, 0.8, c.edge) * 0.6); ]] }
