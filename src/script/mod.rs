@@ -146,6 +146,11 @@ fn read_chunk(world: &World, rel: &str) -> LuaResult<Option<(String, String)>> {
     Ok(None)
 }
 
+/// The text of a Luau file from the game or the library.
+pub fn source(world: &World, rel: &str) -> Option<String> {
+    read_chunk(world, rel).ok().flatten().map(|x| x.0)
+}
+
 /// Loads and caches `<kind>/<id>.luau`, which must return a table (or, for scenes, a function).
 pub fn load_value(world: &mut World, kind: &str, id: &str) -> LuaResult<LuaValue> {
     let lua = world.non_send::<Vm>().lua.clone();
@@ -289,6 +294,7 @@ pub fn load_game(world: &mut World, name: &str, scene: Option<&str>) -> Result<(
         return Err(format!("there is no game called \"{name}\". Games: {}", have.join(", ")));
     }
     unload(world);
+    assets::trim_cache(&root);
     world.insert_resource(Game { name: name.into(), dir });
     let vm = new_vm(world).map_err(|e| plain(&e))?;
     let lua = vm.lua.clone();

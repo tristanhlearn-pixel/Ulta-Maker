@@ -180,6 +180,19 @@ pub fn bake_sky(world: &mut World, e: &Env, n: u32) -> Result<(Handle<Image>, En
     Ok((a.add(im), light))
 }
 
+/// Lights the scene from the physical sky. Bevy's code for this fails if the renderer runs while the
+/// camera is switched off, so the probe exists only while the camera is on.
+pub fn sky_probe(w: &mut World, cam: Entity) {
+    let on = w.get::<Camera>(cam).is_some_and(|c| c.is_active) && w.get::<AtmosphereSettings>(cam).is_some();
+    let has = w.get::<AtmosphereEnvironmentMapLight>(cam).is_some();
+    if on && !has {
+        let intensity = w.resource::<EnvState>().env.ambient;
+        w.entity_mut(cam).insert(AtmosphereEnvironmentMapLight { intensity, ..default() });
+    } else if has && !on {
+        w.entity_mut(cam).remove::<AtmosphereEnvironmentMapLight>();
+    }
+}
+
 /// Pushes the environment onto the sun, sky and camera.
 fn apply(world: &mut World) {
     let new_cam = world.query_filtered::<Entity, Added<MainCamera>>().iter(world).next().is_some();
@@ -229,7 +242,8 @@ fn apply(world: &mut World) {
             SkyKind::Atmosphere => {
                 let medium = world.resource_mut::<Assets<ScatteringMedium>>().add(ScatteringMedium::earth(256, 256));
                 world.spawn((SkyPart, Atmosphere::earth(medium)));
-                world.entity_mut(cam).insert((AtmosphereSettings::default(), AtmosphereEnvironmentMapLight { intensity: e.ambient, ..default() }));
+                world.entity_mut(cam).insert(AtmosphereSettings::default());
+                sky_probe(world, cam);
             }
             SkyKind::Painted => match bake_sky(world, &e, e.sky_size.clamp(16, 2048).next_power_of_two()) {
                 Ok((h, light)) => { world.entity_mut(cam).insert((Skybox { image: Some(h), brightness: white(), ..default() }, light)); }

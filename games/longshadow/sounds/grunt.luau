@@ -1,0 +1,1 @@
+return { layers = { { wave = "saw", freq = { 190, 115 }, length = 0.24, attack = 0.012, decay = 0.08, volume = 0.5, lowpass = 1100, vibrato = 0.4, vibratoRate = 23 }, { wave = "noise", length = 0.18, decay = 0.06, volume = 0.25, lowpass = 1700, highpass = 400 } } }

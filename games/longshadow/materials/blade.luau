@@ -1,0 +1,1 @@
+return { side = "double", rough = 0.75, wind = 0.9, subsurface = 0.35, reflectance = 0.3, surface = [[ s.normal = normalize(mix(s.normal, vec3<f32>(0.0, 1.0, 0.0), 0.55)); let m = fbm2(c.wpos.xz * 0.05, 3); s.albedo *= 1.15 + m * 0.7; ]] }

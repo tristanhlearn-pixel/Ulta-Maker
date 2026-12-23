@@ -1,0 +1,1 @@
+return { burst = 2, life = { 0.4, 1 }, speed = { 0.5, 2 }, spread = 30, gravity = -1, size = { 0.014, 0.03 }, sprite = "spark", stretch = 0.02, blend = "add", glow = 8, color = { "#ffd890", "#ff5a14" } }

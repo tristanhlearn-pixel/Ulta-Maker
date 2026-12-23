@@ -1,0 +1,1 @@
+return { layers = { { burst = 14, life = { 0.2, 0.5 }, speed = { 2, 6 }, spread = 34, gravity = 11, size = { 0.010, 0.022 }, sprite = "soft", stretch = 0.012, color = "#4a0c08" }, { burst = 5, life = { 0.15, 0.4 }, speed = { 0.4, 1.8 }, spread = 40, drag = 4, size = { 0.08, 0.18 }, scale = { 0.4, 1.8 }, sprite = "smoke", lit = true, color = "#4a1410", alpha = { 0.6, 0 } } } }

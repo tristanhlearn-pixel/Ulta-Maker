@@ -15,6 +15,7 @@ pub mod poly;
 pub mod prims;
 pub mod sdf;
 pub mod skin;
+pub mod store;
 pub mod uv;
 
 pub use bvh::Bvh;

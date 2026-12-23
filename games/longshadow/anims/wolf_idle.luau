@@ -1,0 +1,1 @@
+return { length = 3.2, pose = function(t, ph) local a = ph * 6.283 return { ["hips.pos"] = vec3(0, math.sin(a * 2) * 0.004, 0), chest = vec3(math.sin(a * 2) * 1.2, 0, 0), neck = vec3(-6 + math.sin(a) * 4, math.sin(a) * 10, 0), head = vec3(4, math.sin(a + 0.6) * 16, 0), tail1 = vec3(-8, math.sin(a * 2) * 5, 0), tail2 = vec3(-4, math.sin(a * 2 - 0.5) * 8, 0) } end }

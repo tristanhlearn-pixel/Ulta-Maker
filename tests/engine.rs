@@ -175,6 +175,19 @@ fn mcp_handshake_is_fast_and_complete() {
 }
 
 #[test]
+fn every_kind_of_sky_survives_drawing_and_not_drawing() {
+    let d = project(&[("game.luau".into(), "return { start = 'main' }".into()), ("scenes/main.luau".into(), "return { env = { sky = 'atmosphere' }, build = function(world) world.spawn({name='b', model=geo.box(1,1,1)}) end }".into())]);
+    let mut e = Engine::new(d.path());
+    for sky in ["'atmosphere'", "'painted'", "'#203040'", "'atmosphere'"] {
+        // New meshes make the renderer run while nothing is being drawn.
+        e.ok("exec", json!({"game": "doc", "code": format!("world.env({{sky={sky}}}) for i = 1, 3 do world.spawn({{name='s', model=geo.sphere(0.2 + i * 0.1)}}) end"), "run": 0.2}));
+        e.ok("look", json!({"size": [96, 64]}));
+        e.ok("exec", json!({"code": "world.spawn({name='t', model=geo.torus(1, 0.2)})", "run": 0.1}));
+        e.ok("look", json!({"size": [128, 64]}));
+    }
+}
+
+#[test]
 fn every_template_plays() {
     let d = project(&[]);
     let mut e = Engine::new(d.path());

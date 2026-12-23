@@ -1,0 +1,1 @@
+return { reverb = 0.55, room = 1, layers = { { wave = "saw", length = 2.8, attack = 0.55, decay = 9, sustain = 0.8, release = 1.1, volume = 0.13, lowpass = { 700, 1500 }, voices = 5, detune = 11, vibrato = 0.12, vibratoRate = 5 } } }

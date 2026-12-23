@@ -1,0 +1,1 @@
+return { burst = 9, life = { 0.4, 1 }, speed = { 0.5, 2.2 }, spread = 75, drag = 3, size = { 0.12, 0.28 }, scale = { 0.5, 2 }, sprite = "smoke", lit = true, color = "#8c8069", alpha = { 0.32, 0 }, soft = 0.3 }

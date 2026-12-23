@@ -1,0 +1,1 @@
+return { rate = 16, life = { 5, 9 }, max = 160, speed = { 0, 0.1 }, shape = { type = "box", size = vec3(22, 6, 22) }, turbulence = { strength = 0.35, scale = 2.5, speed = 0.3 }, size = { 0.006, 0.013 }, sprite = "soft", lit = true, blend = "alpha", color = "#fff4d8", glow = 1.5, alpha = { { 0, 0 }, { 0.2, 0.8 }, { 0.8, 0.8 }, { 1, 0 } } }

@@ -1,0 +1,1 @@
+return { color = "#120d0a", rough = 0.95, surface = [[ let n = noise3(c.wpos * 9.0 + vec3<f32>(0.0, time * 0.25, 0.0)) * 0.5 + 0.5; let k = noise3(c.wpos * 26.0 - time * 0.4) * 0.5 + 0.5; s.emissive = mix(vec3<f32>(1.2, 0.12, 0.01), vec3<f32>(5.0, 1.9, 0.35), n) * smoothstep(0.35, 0.75, n * 0.6 + k * 0.5) * 2.4; ]] }

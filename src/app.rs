@@ -37,7 +37,12 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
     app.add_plugins((bevy::pbr::wireframe::WireframePlugin::default(), avian3d::prelude::PhysicsDebugPlugin));
     show_colliders(app.world_mut(), false);
     app.add_systems(PostUpdate, env::follow_camera.before(bevy::transform::TransformSystems::Propagate));
-    app.world_mut().spawn((env::MainCamera, IsDefaultUiCamera, Name::new("Camera"), Camera3d::default(), Projection::Perspective(PerspectiveProjection { fov: 60f32.to_radians(), near: 0.05, far: 20_000.0, ..default() }), Transform::from_xyz(0.0, 2.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    app.world_mut().spawn((env::MainCamera, IsDefaultUiCamera, Name::new("Camera"), Camera3d {
+        // The sky and other depth-reading effects can be switched on at any time, so the depth
+        // buffer is always readable.
+        depth_texture_usages: (bevy::render::render_resource::TextureUsages::RENDER_ATTACHMENT | bevy::render::render_resource::TextureUsages::TEXTURE_BINDING).into(),
+        ..default()
+    }, Projection::Perspective(PerspectiveProjection { fov: 60f32.to_radians(), near: 0.05, far: 20_000.0, ..default() }), Transform::from_xyz(0.0, 2.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     if headless {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO)).insert_resource(crate::terrain::Blocking);
     }
@@ -109,8 +114,15 @@ impl Engine {
         }
         self.size = size;
         let mut im = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
-        im.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-        self.target = self.world().resource_mut::<Assets<Image>>().add(im);
+        // Kept in the main world too: the camera reads its size from there.
+        im.asset_usage = bevy::asset::RenderAssetUsages::default();
+        let next = self.world().resource_mut::<Assets<Image>>().add(im);
+        if self.drawing {
+            // The camera must never point at a picture the GPU does not have yet: for that frame it
+            // would not be drawn at all, which some of the renderer's sky code cannot cope with.
+            self.frame(0.0);
+        }
+        self.target = next;
         let (cam, target) = (self.camera(), self.target.clone());
         self.world().entity_mut(cam).insert(RenderTarget::Image(target.into()));
     }
@@ -132,6 +144,7 @@ impl Engine {
         self.drawing = on;
         let cam = self.camera();
         self.world().get_mut::<Camera>(cam).unwrap().is_active = on;
+        env::sky_probe(self.world(), cam);
     }
 
     /// Advances the whole engine by `dt` seconds.

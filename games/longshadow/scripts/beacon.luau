@@ -1,0 +1,6 @@
+-- A cold brazier. Hold Use beside it to light it; the fire can be seen from across the valley.
+return { params = { title = "" }, start = function(self) self.k = 0 self.lit = false end, update = function(self, dt)
+	if self.lit then return end local e, p = self.entity, world.find("player") if not p then return end local near = p.pos:dist(e.worldPos) < 3
+	if near and not self.hint then self.hint = true world.emit("hint", "Hold E to light the signal fire") elseif not near and self.hint then self.hint = false world.emit("hint", "") end self.k = if near and input.down("use") then self.k + dt else math.max(0, self.k - dt * 2)
+	if self.k > 0 then world.fx("embers_puff", { pos = e.worldPos + vec3(0, 1.1, 0) }) end if self.k > 1.4 then self:light() end end,
+	light = function(self, quiet) if self.lit then return end self.lit = true local e = self.entity e:model("brazier", { lit = true }) world.fx("signal", { pos = e.worldPos + vec3(0, 1.15, 0) }) e:light({ color = "#ff9a45", intensity = 16, range = 38, radius = 0.4, shadows = true }) world.sound("ignite", { pos = e.worldPos }) world.sound("fire_loop", { pos = e.worldPos, loop = true, volume = 0.8 }) if not quiet then world.emit("hint", "") world.emit("lit", self.title) end end }

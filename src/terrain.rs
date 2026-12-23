@@ -593,7 +593,7 @@ fn scatter(w: &mut World, t: &mut Terrain, cam: Vec3, block: bool) -> Result<boo
 
 /// Generates surface code that paints texture layers over each other with height-aware edges.
 fn paint(layers: &LuaTable, what: &str) -> LuaResult<(String, Vec<(String, String)>, Vec<String>)> {
-    let mut code = String::from("    let slope = 1.0 - c.wnormal.y; let h = c.wpos.y; let far = smoothstep(25.0, 160.0, c.dist);\n    let brk = fbm2(c.wpos.xz * 0.045, 4) * 0.5 + fbm2(c.wpos.xz * 0.6, 3) * 0.22;\n    let flow = max(c.color.a - 1.0, 0.0);\n    var alb = vec3<f32>(0.0); var nm = vec3<f32>(0.0); var rg = 0.9; var hgt = 0.5; var spec = 0.3;\n");
+    let mut code = String::from("    let slope = 1.0 - c.wnormal.y; let h = c.wpos.y; let far = smoothstep(25.0, 160.0, c.dist); let vfar = smoothstep(260.0, 1100.0, c.dist);\n    let brk = fbm2(c.wpos.xz * 0.045, 4) * 0.5 + fbm2(c.wpos.xz * 0.6, 3) * 0.22;\n    let flow = max(c.color.a - 1.0, 0.0);\n    var alb = vec3<f32>(0.0); var nm = vec3<f32>(0.0); var rg = 0.9; var hgt = 0.5; var spec = 0.3;\n");
     let mut tex = Vec::new();
     let mut names = Vec::new();
     let list: Vec<LuaTable> = layers.sequence_values().collect::<LuaResult<_>>()?;
@@ -615,7 +615,7 @@ fn paint(layers: &LuaTable, what: &str) -> LuaResult<(String, Vec<(String, Strin
         let (a, n) = (format!("la{i}"), format!("ln{i}"));
         code += "    {\n";
         // Two copies at offsets that drift with slow noise, so the tile never lines up with itself.
-        let sample = |uv: &str| format!("let q = {uv}; let dx = dpdx(q); let dy = dpdy(q); let uk = noise2(q * 0.31) * 4.0 + 4.0; let ui = floor(uk); let oa = q + sin(vec2<f32>(3.0, 7.0) * ui); let ob = q + sin(vec2<f32>(3.0, 7.0) * (ui + 1.0)); let na = {n}_grad(oa, dx, dy); let nb = {n}_grad(ob, dx, dy); let um = smoothstep(0.2, 0.8, fract(uk) - 0.3 * (na.w - nb.w)); tn = mix(na, nb, um); ta = mix(mix({a}_grad(oa, dx, dy), {a}_grad(ob, dx, dy), um), {a}_grad(q * 0.19 + 0.37, dx * 0.19, dy * 0.19), far * 0.6);");
+        let sample = |uv: &str| format!("let q = {uv}; let dx = dpdx(q); let dy = dpdy(q); let uk = noise2(q * 0.31) * 4.0 + 4.0; let ui = floor(uk); let oa = q + sin(vec2<f32>(3.0, 7.0) * ui); let ob = q + sin(vec2<f32>(3.0, 7.0) * (ui + 1.0)); let na = {n}_grad(oa, dx, dy); let nb = {n}_grad(ob, dx, dy); let um = smoothstep(0.2, 0.8, fract(uk) - 0.3 * (na.w - nb.w)); tn = mix(na, nb, um); ta = mix(mix({a}_grad(oa, dx, dy), {a}_grad(ob, dx, dy), um), {a}_grad(q * 0.19 + 0.37, dx * 0.19, dy * 0.19), far * 0.6); if far > 0.0 {{ let n2 = {n}_grad(q * 0.17 + 0.37, dx * 0.17, dy * 0.17); let n3 = {n}_grad(q * 0.029 + 0.11, dx * 0.029, dy * 0.029); let big = mix(n2, n3, vfar); tn = mix(tn, vec4<f32>((big.xy - 0.5) * (1.0 + vfar * 0.8) + 0.5, big.z, big.w), far); ta = vec4<f32>(ta.rgb * mix(1.0, 0.62 + 0.76 * mix(n2.w, n3.w, 0.6), far * 0.85), ta.a); }}");
         match o.s("texture")? {
             Some(t) => {
                 tex.push((a.clone(), t.clone()));
@@ -639,7 +639,7 @@ fn paint(layers: &LuaTable, what: &str) -> LuaResult<(String, Vec<(String, Strin
         o.allow(&["color"]);
         o.finish()?;
     }
-    code += "    s.albedo = alb * (0.88 + 0.24 * (fbm2(c.wpos.xz * 0.012, 3) + 0.5)); s.rough = rg; s.reflectance = spec; s.ao = mix(1.0, 0.55 + hgt * 0.6, 0.6) ;\n    s.normal = normalize(c.wnormal + nm * mix(1.0, 0.35, far));\n    s.ao = min(s.ao, 1.0);\n";
+    code += "    s.albedo = alb * (0.88 + 0.24 * (fbm2(c.wpos.xz * 0.012, 3) + 0.5)); s.rough = rg; s.reflectance = spec; s.ao = mix(1.0, 0.55 + hgt * 0.6, 0.6) ;\n    s.normal = normalize(c.wnormal + nm * mix(1.0, 1.25, vfar));\n    s.ao = min(s.ao, 1.0);\n";
     Ok((code, tex, names))
 }
 

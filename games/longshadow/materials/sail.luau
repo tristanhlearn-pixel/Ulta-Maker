@@ -1,0 +1,1 @@
+return { side = "double", rough = 0.9, color = "#c9b48a", subsurface = 0.45, surface = [[ let n = fbm2(c.uv * 9.0, 4); s.albedo *= 0.9 + n * 0.25; let seam = smoothstep(0.015, 0.0, abs(fract(c.uv.x * 2.4) - 0.5)); s.albedo *= 1.0 - seam * 0.4; ]] }

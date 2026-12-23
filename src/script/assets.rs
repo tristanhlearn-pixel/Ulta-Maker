@@ -403,8 +403,67 @@ impl Collect {
 
 type Nodes = Vec<(String, Option<usize>, Transform, Geo)>;
 
+/// Everything about a model that is slow to work out: meshes per part and detail level.
+struct Shape {
+    nodes: Vec<(String, Option<usize>, Transform, Vec<(String, Vec<Geo>)>)>,
+    whole: Geo,
+    ranges: Vec<f32>,
+}
+
+impl Shape {
+    /// Raised whenever building or this layout changes, so old files are not used.
+    const VERSION: u64 = 1;
+
+    fn save(&self, path: &std::path::Path) {
+        let mut w = ugeo::store::Writer::default();
+        w.num(Self::VERSION);
+        w.num(self.nodes.len() as u64);
+        for (name, parent, tf, parts) in &self.nodes {
+            w.text(name);
+            w.num(parent.map_or(0, |p| p as u64 + 1));
+            w.floats(tf.translation.to_array().into_iter().chain(tf.rotation.to_array()).chain(tf.scale.to_array()).collect::<Vec<_>>().into_iter());
+            w.num(parts.len() as u64);
+            for (mat, levels) in parts {
+                w.text(mat);
+                w.num(levels.len() as u64);
+                levels.iter().for_each(|g| w.geo(g));
+            }
+        }
+        w.geo(&self.whole);
+        w.floats(self.ranges.iter().copied());
+        // Written aside and moved into place, so another process never reads half a file. A cache
+        // that cannot be written only costs time.
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let _ = path.parent().map(std::fs::create_dir_all);
+        if std::fs::write(&tmp, &w.0).is_err() || std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    fn load(path: &std::path::Path) -> Option<Shape> {
+        let b = std::fs::read(path).ok()?;
+        let mut r = ugeo::store::Reader(&b);
+        if r.num()? != Self::VERSION { return None; }
+        let nodes = (0..r.count(8)?).map(|_| {
+            let name = r.text()?;
+            let parent = r.num()?.checked_sub(1).map(|p| p as usize);
+            let f = r.floats()?;
+            if f.len() != 10 { return None; }
+            let tf = Transform { translation: vec3(f[0], f[1], f[2]), rotation: Quat::from_xyzw(f[3], f[4], f[5], f[6]), scale: vec3(f[7], f[8], f[9]) };
+            let parts = (0..r.count(8)?).map(|_| Some((r.text()?, (0..r.count(8)?).map(|_| r.geo()).collect::<Option<Vec<_>>>()?))).collect::<Option<Vec<_>>>()?;
+            Some((name, parent, tf, parts))
+        }).collect::<Option<Vec<_>>>()?;
+        Some(Shape { nodes, whole: r.geo()?, ranges: r.floats()? })
+    }
+}
+
 /// `far` holds separately built versions for some detail levels.
 pub fn finish_model(world: &mut World, what: &str, nodes: Nodes, far: &[Option<Nodes>], o: &Opts, skeleton: Option<Arc<crate::anim::Skeleton>>, clips: Vec<String>) -> LuaResult<Model> {
+    let s = shape(what, nodes, far, o)?;
+    upload(world, what, s, o, skeleton, clips)
+}
+
+fn shape(what: &str, nodes: Nodes, far: &[Option<Nodes>], o: &Opts) -> LuaResult<Shape> {
     // Whole model in one space.
     let mut whole = Geo::new();
     let mut world_tf: Vec<bevy::math::Affine3A> = Vec::new();
@@ -431,7 +490,6 @@ pub fn finish_model(world: &mut World, what: &str, nodes: Nodes, far: &[Option<N
         Some(LuaValue::Table(t)) => t.sequence_values::<LuaTable>().map(|l| { let l = l?; Ok((if l.get::<LuaTable>(1).is_ok() { 1.0 } else { l.get::<f32>(1)? }, l.get::<f32>(2)?)) }).collect::<LuaResult<_>>().map_err(|_: LuaError| LuaError::runtime(format!("{what}: `lods` is false, or a list of {{ratio or params, distance}} such as {{{{0.4, 30}}, {{{{limbs = 8}}, 80}}}}")))?,
         Some(v) => return err(format!("{what}: `lods` must be a table or false, got {}", describe(&v))),
     };
-    let sk = skeleton.as_deref();
     let mut out = Vec::new();
     for (name, parent, tf, g) in nodes {
         let mut parts = Vec::new();
@@ -453,10 +511,23 @@ pub fn finish_model(world: &mut World, what: &str, nodes: Nodes, far: &[Option<N
                 let l = levels[0].simplify(*ratio, 0.05 + (1.0 - ratio) * 0.1, *ratio < 0.1);
                 levels.push(if l.is_empty() { levels.last().unwrap().clone() } else { l });
             }
-            let mut meshes = Vec::new();
-            let mut tris = Vec::new();
-            for mut l in levels {
-                l.optimize();
+            levels.iter_mut().for_each(|l| l.optimize());
+            parts.push((mat, levels));
+        }
+        out.push((name, parent, tf, parts));
+    }
+    Ok(Shape { nodes: out, whole, ranges: lods.iter().map(|l| l.1).collect() })
+}
+
+fn upload(world: &mut World, what: &str, s: Shape, o: &Opts, skeleton: Option<Arc<crate::anim::Skeleton>>, clips: Vec<String>) -> LuaResult<Model> {
+    let sk = skeleton.as_deref();
+    let (min, max) = s.whole.bounds();
+    let mut out = Vec::new();
+    for (name, parent, tf, list) in s.nodes {
+        let mut parts = Vec::new();
+        for (mat, levels) in list {
+            let (mut meshes, mut tris) = (Vec::new(), Vec::new());
+            for l in levels {
                 tris.push(l.tri_count());
                 let mut m = to_mesh(&l, sk);
                 if sk.is_some() {
@@ -468,11 +539,44 @@ pub fn finish_model(world: &mut World, what: &str, nodes: Nodes, far: &[Option<N
         }
         out.push(Node { name, parent, tf, parts });
     }
-    Ok(Model { nodes: out, ranges: lods.iter().map(|l| l.1).collect(), cull: o.f("cull", 0.0)?, min, max, geo: Arc::new(whole), shape: o.s("shape")?, shadows: o.flag("shadows", true)?, skeleton, clips })
+    Ok(Model { nodes: out, ranges: s.ranges, cull: o.f("cull", 0.0)?, min, max, geo: Arc::new(s.whole), shape: o.s("shape")?, shadows: o.flag("shadows", true)?, skeleton, clips })
+}
+
+/// Where a model's finished meshes are kept between runs. The name covers everything the result
+/// depends on: the engine, the file, shared Luau code and the parameters.
+fn cache_file(world: &World, id: &str, params: &str) -> Option<std::path::PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let (root, game) = (world.get_resource::<super::Root>()?.0.clone(), world.get_resource::<super::Game>()?.dir.clone());
+    let src = super::source(world, &format!("models/{id}"))?;
+    // Builders that look at the running game can give a different answer each time.
+    let calls = |s: &str| s.match_indices("world.").any(|(i, _)| !s[i + 6..].starts_with("modelGeo"));
+    if calls(&src) || src.contains("files/") || src.contains("os.") { return None; }
+    let mut h = std::hash::DefaultHasher::new();
+    (Shape::VERSION, env!("CARGO_PKG_VERSION"), id, params, &src).hash(&mut h);
+    let mut dirs = vec![game.join("lib"), super::library(&root).join("lib")];
+    if src.contains("modelGeo") { dirs.extend([game.join("models"), super::library(&root).join("models")]); }
+    for d in dirs {
+        let mut f: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "luau")).collect();
+        f.sort();
+        for p in f { std::fs::read(p).ok().hash(&mut h); }
+    }
+    let name: String = id.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+    Some(root.join(".ultra/cache").join(format!("{name}-{:016x}.mesh", h.finish())))
+}
+
+/// Keeps the cache under two gigabytes by dropping what was used longest ago.
+pub fn trim_cache(root: &std::path::Path) {
+    let mut f: Vec<_> = std::fs::read_dir(root.join(".ultra/cache")).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "mesh")).filter_map(|e| { let m = e.metadata().ok()?; Some((m.accessed().or(m.modified()).ok()?, m.len(), e.path())) }).collect();
+    let mut total: u64 = f.iter().map(|x| x.1).sum();
+    f.sort();
+    for (_, n, p) in f {
+        if total <= 2_000_000_000 { break; }
+        if std::fs::remove_file(p).is_ok() { total -= n; }
+    }
 }
 
 /// Evaluates `build(params)` of a model definition.
-pub fn build_model(world: &mut World, lua: &Lua, what: &str, def: LuaTable, params: Option<LuaTable>) -> LuaResult<Model> {
+pub fn build_model(world: &mut World, lua: &Lua, what: &str, def: LuaTable, params: Option<LuaTable>, cache: Option<std::path::PathBuf>) -> LuaResult<Model> {
     let o = Opts::new(Some(def), what);
     let p = lua.create_table()?;
     if let Some(d) = o.get::<LuaTable>("params")? {
@@ -503,6 +607,12 @@ pub fn build_model(world: &mut World, lua: &Lua, what: &str, def: LuaTable, para
         return Ok(m);
     }
     let Some(b) = o.get::<LuaFunction>("build")? else { return err(format!("{what}: a model needs `build = function(p) ... return geo end` or `file = \"files/x.glb\"`")) };
+    if let Some(s) = cache.as_deref().and_then(Shape::load) {
+        o.allow(&["lods", "lodScale"]);
+        let m = upload(world, what, s, &o, skeleton, clips)?;
+        o.finish()?;
+        return Ok(m);
+    }
     // The builder may call back into the engine, so the world is handed over while it runs.
     let r = super::reenter(world, || b.call::<LuaValue>(p.clone()))?;
     c.node(what, "root", None, r)?;
@@ -539,7 +649,9 @@ pub fn build_model(world: &mut World, lua: &Lua, what: &str, def: LuaTable, para
             far.push(Some(c.nodes));
         }
     }
-    let m = finish_model(world, what, c.nodes, &far, &o, skeleton, clips)?;
+    let done = shape(what, c.nodes, &far, &o)?;
+    if let Some(p) = &cache { done.save(p); }
+    let m = upload(world, what, done, &o, skeleton, clips)?;
     o.finish()?;
     Ok(m)
 }
@@ -551,7 +663,8 @@ pub fn model(world: &mut World, lua: &Lua, id: &str, params: Option<LuaTable>) -
         return Ok(m.clone());
     }
     let def = if id.starts_with("files/") { let t = lua.create_table()?; t.set("file", id)?; t } else { super::load_def(world, "models", id)? };
-    let m = Arc::new(build_model(world, lua, &format!("models/{id}"), def, params)?);
+    let file = if id.starts_with("files/") { None } else { cache_file(world, id, &params_key(&params)?) };
+    let m = Arc::new(build_model(world, lua, &format!("models/{id}"), def, params, file)?);
     world.resource_mut::<Assets_>().models.insert(key, m.clone());
     Ok(m)
 }

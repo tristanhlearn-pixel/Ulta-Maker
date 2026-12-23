@@ -1,0 +1,1 @@
+return function(world) end

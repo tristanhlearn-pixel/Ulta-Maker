@@ -1,0 +1,3 @@
+-- Travel cloak with a rolled hood; hangs from the shoulders, moves in the wind.
+return { params = { spread = false }, lods = false, build = function(p) local n = 22 local g = geo.plane(1, 1, { segsX = n, segsZ = 20 }) g:warp(function(q) local u, v = q.x * 2, q.z + 0.5 local a = u * (1.35 + v * 0.25) local r = 0.155 + v * 0.18 + math.sin(u * 9) * 0.020 * v return vec3(math.sin(a) * r * 1.25, 0.17 - v * 0.98 - (1 - math.abs(u)) * 0.02, 0.02 + math.cos(a) * r * (0.86 + v * 0.55)) end)
+	local hood = sdf.torus(0.115, 0.045):scale(vec3(1.15, 0.8, 1)):rotate(vec3(-18, 0, 0)):move(vec3(0, 0.215, 0.035)):roughen({ amp = 0.008, scale = 0.05, seed = 2 }):geo({ voxel = 0.012, smooth = 80 }) return (g:solidify(0.006) + hood):uv("box"):mat("cloak") end }

@@ -659,6 +659,8 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     let (kind, name) = id.split_once('/').ok_or("`asset` looks like \"models/tree\", \"materials/brick\", \"textures/brick\" or \"anims/run\"")?;
     let w = e.world();
     let hidden = hide_all(w);
+    // Otherwise new ground would stream in around the studio and shade it.
+    let ground = w.remove_resource::<crate::terrain::Terrain>();
     let saved = w.resource::<EnvState>().env.clone();
     w.resource_mut::<script::Running>().0 = false;
     {
@@ -751,6 +753,7 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     let w = e.world();
     let _ = script::exec(w, "for _, e in world.all() do if string.sub(e.name or '', 1, 2) == '__' then e:destroy() end end", Duration::from_secs(5));
     show_all(w, hidden);
+    if let Some(g) = ground { w.insert_resource(g); }
     w.resource_mut::<script::Running>().0 = true;
     let mut s = w.resource_mut::<EnvState>();
     s.env = saved;

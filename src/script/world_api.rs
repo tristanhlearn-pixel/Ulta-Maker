@@ -638,7 +638,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         let (name, m) = match &m {
             LuaValue::String(s) => { let s = s.to_string_lossy(); let m = assets::model(w, lua, &s, params.clone())?; (format!("{s}?{}", assets::params_key(&params)?), m) }
             LuaValue::UserData(u) if u.is::<super::geo_api::G>() => { let g = u.borrow::<super::geo_api::G>()?.0.clone(); let o = Opts::new(None, "model"); (format!("inline{}", id(e)), Arc::new(assets::finish_model(w, "inline model", vec![("root".into(), None, Transform::IDENTITY, g)], &[], &o, None, vec![])?)) }
-            LuaValue::Table(t) => { let m = Arc::new(assets::build_model(w, lua, "inline model", t.clone(), params)?); (format!("inline{}", id(e)), m) }
+            LuaValue::Table(t) => { let m = Arc::new(assets::build_model(w, lua, "inline model", t.clone(), params, None)?); (format!("inline{}", id(e)), m) }
             v => return err(format!("`model` must be a model name, a Geo or a definition table, got {}", describe(v))),
         };
         attach_model(w, lua, e, &name, &m, swap.as_ref(), shadows.unwrap_or(true), cull)

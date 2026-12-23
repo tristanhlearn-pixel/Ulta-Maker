@@ -250,3 +250,21 @@ fn many_small_booleans_stay_watertight() {
         assert!(g.volume() < start * 0.95 && g.volume() > start * 0.3, "{} of {start}", g.volume());
     }
 }
+
+#[test]
+fn stored_meshes_come_back_exactly_or_not_at_all() {
+    let mut g = cuboid(vec3(1., 2., 3.), 0.1, 2, UVec3::ONE);
+    g.bake_masks(16, 0.0);
+    g.merge(&sphere(0.5, 16));
+    let mut w = store::Writer::default();
+    w.geo(&g);
+    let back = store::Reader(&w.0).geo().unwrap();
+    assert!(back.pos == g.pos && back.nrm == g.nrm && back.idx == g.idx && back.mask == g.mask && back.mats == g.mats);
+    // Cut short or scribbled on, it must be refused without panicking or allocating wildly.
+    for n in (0..w.0.len()).step_by(w.0.len() / 97 + 1) {
+        assert!(store::Reader(&w.0[..n]).geo().is_none());
+        let mut b = w.0.clone();
+        b[n] ^= 0xff;
+        let _ = store::Reader(&b).geo();
+    }
+}

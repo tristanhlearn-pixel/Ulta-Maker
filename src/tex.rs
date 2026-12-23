@@ -177,8 +177,23 @@ pub fn image(data: Vec<[u8; 4]>, w: u32, h: u32, srgb: bool, clamp: bool) -> Ima
     let enc = |x: f32| ((if !srgb { x } else if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8;
     let mut all = Vec::with_capacity(data.len() * 6);
     let (mut lvl, mut lw, mut lh, mut mips) = (data, w, h, 1);
+    // Cut-out textures (leaves, grates) would fade away with distance, because averaging pushes
+    // alpha below the cut. Each smaller level is adjusted to keep the same share of visible pixels.
+    let cut = srgb && lvl.iter().any(|p| p[3] < 250);
+    let share = |l: &[[u8; 4]], k: f32| l.iter().filter(|p| p[3] as f32 * k >= 127.5).count() as f32 / l.len() as f32;
+    let want = if cut { share(&lvl, 1.0) } else { 1.0 };
     loop {
-        all.extend_from_slice(bytemuck::cast_slice(&lvl));
+        if cut && mips > 1 && want > 0.0 {
+            let (mut a, mut b) = (0.25, 8.0);
+            for _ in 0..12 {
+                let m = (a + b) * 0.5;
+                if share(&lvl, m) < want { a = m } else { b = m }
+            }
+            let out: Vec<[u8; 4]> = lvl.iter().map(|p| [p[0], p[1], p[2], (p[3] as f32 * b).min(255.0) as u8]).collect();
+            all.extend_from_slice(bytemuck::cast_slice(&out));
+        } else {
+            all.extend_from_slice(bytemuck::cast_slice(&lvl));
+        }
         if lw == 1 && lh == 1 {
             break;
         }
@@ -188,7 +203,10 @@ pub fn image(data: Vec<[u8; 4]>, w: u32, h: u32, srgb: bool, clamp: bool) -> Ima
             .map(|i| {
                 let (x, y) = (i % nw * 2, i / nw * 2);
                 let p = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| lvl[((x + a).min(lw - 1) + (y + b).min(lh - 1) * lw) as usize]);
-                let c = |k: usize| enc(p.iter().map(|q| lut[q[k] as usize]).sum::<f32>() * 0.25);
+                // Hidden pixels must not tint the visible ones.
+                let w = p.map(|q| if cut { q[3] as f32 + 0.5 } else { 1.0 });
+                let sum: f32 = w.iter().sum();
+                let c = |k: usize| enc(p.iter().zip(w).map(|(q, w)| lut[q[k] as usize] * w).sum::<f32>() / sum);
                 [c(0), c(1), c(2), (p.iter().map(|q| q[3] as u32).sum::<u32>() / 4) as u8]
             })
             .collect();
@@ -239,4 +257,26 @@ pub fn text(s: &str, w: u32, h: u32, size: f32, align: f32) -> RawImage {
         y += lh;
     }
     RawImage { size: uvec2(w, h), data: std::sync::Arc::new(px) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn leaves_stay_visible_in_small_mips() {
+        let n = 256u32;
+        // Thin green needles on transparent black: 3 of every 8 columns.
+        let px: Vec<[u8; 4]> = (0..n * n).map(|i| if i % n % 8 < 3 { [40, 90, 30, 255] } else { [0, 0, 0, 0] }).collect();
+        let im = super::image(px, n, n, true, false);
+        let d = im.data.unwrap();
+        let (mut o, mut w) = (0usize, n as usize);
+        for level in 0..6 {
+            let l: Vec<[u8; 4]> = d[o..o + w * w * 4].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+            let seen: Vec<_> = l.iter().filter(|p| p[3] >= 128).collect();
+            let share = seen.len() as f32 / l.len() as f32;
+            assert!(share > 0.3, "level {level} shows {share}");
+            assert!(seen.iter().all(|p| p[1] > 75), "level {level} was darkened by hidden pixels");
+            o += w * w * 4;
+            w /= 2;
+        }
+    }
 }

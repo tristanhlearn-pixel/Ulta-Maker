@@ -1,0 +1,1 @@
+return { loop = true, layers = { { wave = "pink", length = 11, attack = 1, release = 1, decay = 90, volume = { { 0, 0.10 }, { 0.3, 0.26 }, { 0.55, 0.13 }, { 0.8, 0.24 }, { 1, 0.10 } }, lowpass = { { 0, 420 }, { 0.3, 1000 }, { 0.55, 500 }, { 0.8, 900 }, { 1, 420 } } } } }

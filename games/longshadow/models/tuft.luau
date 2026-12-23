@@ -1,0 +1,8 @@
+-- A clump of real curved grass blades, some gone to seed; `flower` adds alpine blooms.
+return { params = { seed = 1, flower = false, blades = 26 }, cull = 60, lods = { { { blades = 9 }, 13 } }, build = function(p)
+	local r = rng(p.seed * 19) local pos, idx, col, uvs = {}, {}, {}, {} local wide = 26 / p.blades
+	local function blade(c, h, w, lean, a, dry) local d = vec3(math.cos(a), 0, math.sin(a)) local s = vec3(-d.z, 0, d.x) local base = #pos for i = 0, 3 do local t = i / 3 local q = c + vec3(0, h * t * (1 - lean * 0.25 * t), 0) + d * lean * h * t * t local ww = w * (1 - t ^ 1.6) + 0.0006 table.insert(pos, q - s * ww) table.insert(pos, q + s * ww) end for i = 0, 2 do local k = base + i * 2 for _, v in { 1, 2, 3, 2, 4, 3 } do table.insert(idx, k + v) end end end
+	for i = 1, p.blades do blade(r:inCircle(0.15), r:range(0.13, 0.34), r:range(0.0028, 0.0048) * math.sqrt(wide), r:range(0.15, 0.75), r:range(0, 6.283)) end
+	local g = geo.mesh({ pos = pos, idx = idx }) g:color(function(q) local t = clamp(q.y / 0.32, 0, 1) local dry = noise.perlin(vec3(q.x * 9, p.seed, q.z * 9)) > 0.12 return if dry then vec3(0.42, 0.35, 0.15) * (0.35 + t) else vec3(0.17, 0.24, 0.065) * (0.35 + t * 1.1) end) g:mat("blade") local all = { g }
+	if p.flower then local tint = ({ "#e9e4f2", "#c9a2f0", "#f3d24a", "#e98aa5" })[p.seed % 4 + 1] for i = 1, 4 do local c = r:inCircle(0.14) local h = r:range(0.18, 0.32) table.insert(all, geo.tube({ c, c + vec3(0.01, h, 0.01) }, 0.0016, { sides = 3 }):mat("blade"):color("#5d7a35")) for k = 0, 4 do table.insert(all, geo.sphere(1, { segs = 6 }):scale(vec3(0.0105, 0.002, 0.0065)):move(vec3(0.0095, 0, 0)):rotate(vec3(0, k * 72, 18)):move(c + vec3(0.01, h, 0.01)):mat("blade"):color(tint)) end end end
+	return geo.merge(all) end }
