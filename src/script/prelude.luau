@@ -564,6 +564,38 @@ function world.loadSave(name) return E.loadSave(name) end
 function world.timeScale(s) E.timeScale(s) end
 function world.screen() return E.screenSize() end
 
+---------------------------------------------------------------- terrain
+local Terrain = {}
+Terrain.__index = Terrain
+-- Ground height at a point.
+function Terrain:height(x, z) if type(x) == "vector" then return E.ground(x.x, x.z) end return E.ground(x, z) end
+function Terrain:normal(x, z, e)
+	if type(x) == "vector" then x, z = x.x, x.z end
+	e = e or 0.5
+	return vec3(E.ground(x - e, z) - E.ground(x + e, z), 2 * e, E.ground(x, z - e) - E.ground(x, z + e)):unit()
+end
+-- The point on the ground below (or above) p, lifted by `up`.
+function Terrain:snap(p, up) return vec3(p.x, E.ground(p.x, p.z) + (up or 0), p.z) end
+function Terrain:crater(p, radius, depth) E.stamp(p, p, radius, radius * 0.5, depth or radius * 0.4) end
+-- Levels a round pad at p.y (or the current ground height when p.y is 0 and `keep` is not set).
+function Terrain:flatten(p, radius, soft, keep) if p.y == 0 and not keep then p = self:snap(p) end E.stamp(p, p, radius, soft or radius * 0.6) end
+-- Grades a road through points; heights follow the ground, smoothed. Returns the centre line.
+function Terrain:road(points, width, soft)
+	local line = geo.spline(points, math.max(8, #points * 6))
+	for i, p in line do line[i] = self:snap(p) end
+	for _ = 1, 6 do local n = table.clone(line) for i = 2, #line - 1 do n[i] = line[i]:withY((line[i - 1].y + line[i].y * 2 + line[i + 1].y) / 4) end line = n end
+	for i = 1, #line - 1 do E.stamp(line[i], line[i + 1], width / 2, soft or width) end
+	return line
+end
+-- Loads terrains/<name>.luau or an inline definition.
+function world.terrain(what)
+	local def, name = what, "inline"
+	if type(what) == "string" then def, name = E.load("terrains", what), what end
+	E.terrain(name, def)
+	world.ground = setmetatable({}, Terrain)
+	return world.ground
+end
+
 ---------------------------------------------------------------- effects
 local fxCache = {}
 local Fx = {}
@@ -662,6 +694,7 @@ function world.clear()
 	for id, e in table.clone(byId) do if e ~= cam then byId[id] = nil end end
 	E.clear()
 	cam.rig = nil
+	world.ground = nil
 	rawset(cam, "_shake", 0)
 	world.emitClear()
 end
@@ -672,11 +705,13 @@ function world.load(name)
 	world._scene = name
 	local s = E.load("scenes", name)
 	world.env({})
-	if type(s) == "function" then s(world) return end
-	check(`scenes/{name}`, s, set("env", "build", "entities", "title"))
+	if type(s) == "function" then s(world) E.terrainSettle() return end
+	check(`scenes/{name}`, s, set("env", "build", "entities", "title", "terrain"))
 	if s.env then world.env(s.env) end
+	if s.terrain then world.terrain(s.terrain) end
 	for _, e in s.entities or {} do local c = table.clone(e) local n = c.prefab c.prefab = nil if n then world.spawn(n, c) else world.spawn(c) end end
 	if s.build then s.build(world) end
+	E.terrainSettle()
 end
 
 E.setStart(function(scene)

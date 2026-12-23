@@ -414,8 +414,13 @@ pub fn finish_model(world: &mut World, what: &str, nodes: Vec<(String, Option<us
     for (name, parent, tf, g) in nodes {
         let mut parts = Vec::new();
         for (mat, g) in g.split_by_material() {
+            let leafy = !lods.is_empty() && g.is_foliage();
             let mut levels = vec![g];
             for (ratio, _) in &lods {
+                if leafy {
+                    levels.push(levels[0].thin(*ratio));
+                    continue;
+                }
                 // Each level starts from the full mesh so errors do not pile up.
                 let l = levels[0].simplify(*ratio, 0.05 + (1.0 - ratio) * 0.1, *ratio < 0.1);
                 levels.push(if l.is_empty() { levels.last().unwrap().clone() } else { l });

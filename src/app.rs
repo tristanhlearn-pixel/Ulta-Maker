@@ -33,13 +33,13 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
     if headless {
         plugins = plugins.disable::<bevy::winit::WinitPlugin>().disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
     }
-    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, crate::post::plugin, crate::fx::plugin, script::plugin)).insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
+    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, crate::post::plugin, crate::fx::plugin, crate::terrain::plugin, script::plugin)).insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
     app.add_plugins((bevy::pbr::wireframe::WireframePlugin::default(), avian3d::prelude::PhysicsDebugPlugin));
     show_colliders(app.world_mut(), false);
     app.add_systems(PostUpdate, env::follow_camera.before(bevy::transform::TransformSystems::Propagate));
     app.world_mut().spawn((env::MainCamera, Name::new("Camera"), Camera3d::default(), Projection::Perspective(PerspectiveProjection { fov: 60f32.to_radians(), near: 0.05, far: 20_000.0, ..default() }), Transform::from_xyz(0.0, 2.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     if headless {
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO)).insert_resource(crate::terrain::Blocking);
     }
     app
 }

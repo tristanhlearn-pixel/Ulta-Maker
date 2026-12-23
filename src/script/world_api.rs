@@ -92,6 +92,7 @@ pub fn reset(world: &mut World) {
     world.insert_resource(Contacts::default());
     world.insert_resource(Shapes::default());
     world.resource_mut::<crate::post::Effects>().list.clear();
+    crate::terrain::unload(world);
     world.insert_resource(crate::fx::Cache::default());
     world.insert_resource(Gravity(Vec3::NEG_Y * 19.62));
 }
@@ -313,14 +314,25 @@ fn shape(world: &mut World, what: &str, v: Option<LuaValue>, dynamic: bool, mode
         "sphere" => Some(at(Collider::sphere(size.max_element() * 0.5))),
         "capsule" => Some(at(Collider::capsule(r.min(size.y * 0.5), (size.y - 2.0 * r).max(0.001)))),
         "cylinder" => Some(at(Collider::cylinder(r, size.y))),
+        "trunk" => {
+            // Fits the lowest part only, so nobody bumps into leaves.
+            let low: Vec<f32> = m.geo.pos.iter().filter(|p| p.y > size.y * 0.02 && p.y < (size.y * 0.16).max(0.3)).map(|p| vec2(p.x, p.z).length()).collect();
+            let r = if low.is_empty() { r * 0.1 } else { let mut l = low; l.sort_by(f32::total_cmp); l[l.len() / 3].clamp(0.05, r) };
+            Some(Collider::compound(vec![(Vec3::Y * size.y * 0.35, Quat::IDENTITY, Collider::cylinder(r, size.y * 0.7))]))
+        }
         "hull" => Collider::convex_hull(&m.geo.pos),
         "hulls" => hulls(&m.geo),
         // Full detail is wasted on collision; a light simplification keeps contacts fast.
         "mesh" => mesh_collider(&if m.geo.tri_count() > 3000 { m.geo.simplify(0.4, 0.01, false) } else { (*m.geo).clone() }),
-        k => return err(unknown(&format!("{what} shape"), k, ["auto", "box", "sphere", "capsule", "cylinder", "hull", "hulls", "mesh"].into_iter())),
+        k => return err(unknown(&format!("{what} shape"), k, ["auto", "box", "sphere", "capsule", "cylinder", "trunk", "hull", "hulls", "mesh"].into_iter())),
     }.ok_or_else(|| LuaError::runtime(format!("{what}: could not build a \"{kind}\" collider from this model")))?;
     world.resource_mut::<Shapes>().0.insert(key, c.clone());
     Ok(c)
+}
+
+/// Static collider for scattered models: the model's own `shape`, or its mesh.
+pub fn model_collider(w: &mut World, id: &str, m: &Arc<assets::Model>) -> Result<Collider, String> {
+    shape(w, id, None, false, Some((id.into(), m.clone()))).map_err(|e| plain(&e))
 }
 
 fn mask(world: &mut World, v: Option<LuaValue>) -> LuaResult<u32> {
@@ -570,6 +582,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     f!("despawn", |_, i: f64| with(|w| { if let Ok(e) = ent(w, i) { w.despawn(e); } Ok(()) }));
     f!("alive", |_, i: f64| with(|w| Ok(ent(w, i).is_ok())));
     f!("clear", |_, ()| with(|w| {
+        crate::terrain::unload(w);
         let old: Vec<Entity> = w.query_filtered::<Entity, (With<Owned>, Without<ChildOf>)>().iter(w).collect();
         old.into_iter().for_each(|e| { w.despawn(e); });
         w.resource_mut::<Contacts>().0.clear();
@@ -843,6 +856,16 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     }));
     f!("screenSize", |_, ()| with(|w| { let c = w.query_filtered::<&Camera, With<MainCamera>>().single(w).map_err(LuaError::external)?; let s = c.logical_viewport_size().unwrap_or(vec2(1280.0, 720.0)); Ok(V3(s.extend(0.0))) }));
     f!("env", |_, t: LuaTable| with(|w| set_env(w, t)));
+    // Terrain
+    f!("terrain", |lua, (name, t): (String, LuaTable)| with(|w| crate::terrain::load(w, lua, &name, t)));
+    f!("terrainSettle", |_, ()| with(|w| { crate::terrain::settle(w); Ok(()) }));
+    f!("ground", |_, (x, z): (f32, f32)| with(|w| {
+        let Some(mut t) = w.remove_resource::<crate::terrain::Terrain>() else { return Ok(None) };
+        let r = t.height(w, x, z);
+        w.insert_resource(t);
+        r.map(Some).map_err(LuaError::runtime)
+    }));
+    f!("stamp", |_, (a, b, r, soft, crater): (V3, V3, f32, f32, Option<f32>)| with(|w| crate::terrain::stamp(w, a.0, b.0, r, soft, crater).map_err(LuaError::runtime)));
     // Effects
     f!("fxDef", |lua, (name, t): (String, LuaTable)| with(|w| { let d = crate::fx::parse(w, lua, &name, t)?; let mut c = w.resource_mut::<crate::fx::Cache>(); c.defs.entry(String::new()).or_default().push(d); Ok(c.defs[""].len()) }));
     f!("fx", |lua, (h, pos, rot, scale, parent, seed, user): (usize, V3, Rot, V3, Option<f64>, u32, Option<LuaTable>)| with(|w| {

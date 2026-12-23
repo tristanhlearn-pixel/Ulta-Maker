@@ -275,12 +275,12 @@ impl LuaUserData for G {
         ch!("move", |g, V3(v) => V3| g.transform(Affine3A::from_translation(v)));
         ch!("rotate", |g, Rot(q) => Rot| g.transform(Affine3A::from_quat(q)));
         ch!("scale", |g, V3(v) => V3| g.transform(Affine3A::from_scale(v)));
-        m.add_function("center", |_, (ud, how): (Chain, Option<String>)| {
+        m.add_function("recenter", |_, (ud, how): (Chain, Option<String>)| {
             {
                 let g = &mut ud.borrow_mut::<G>()?.0;
                 let (a, b) = g.bounds();
                 let mut c = -(a + b) * 0.5;
-                match how.as_deref() { None => {} Some("bottom") => c.y = -a.y, Some("top") => c.y = -b.y, Some(o) => return err(format!("center: use nothing, \"bottom\" or \"top\", got \"{o}\"")) }
+                match how.as_deref() { None => {} Some("bottom") => c.y = -a.y, Some("top") => c.y = -b.y, Some(o) => return err(format!("recenter: use nothing, \"bottom\" or \"top\", got \"{o}\"")) }
                 g.transform(Affine3A::from_translation(c));
             }
             Ok(ud)

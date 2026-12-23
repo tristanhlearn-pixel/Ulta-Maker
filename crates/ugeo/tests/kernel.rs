@@ -160,6 +160,19 @@ fn lod_fracture_skin_uv() {
     let l = g.simplify(0.1, 0.1, false);
     assert!(l.tri_count() < g.tri_count() / 5, "{} of {}", l.tri_count(), g.tri_count());
     solid("lod", &l, g.volume(), 0.05);
+    // Foliage keeps its silhouette when thinned.
+    let mut leaves = Geo::new();
+    let mut rng = noise::Rng::new(3);
+    for _ in 0..200 {
+        let mut c = plane(0.3, 0.3, 1, 1);
+        c.transform(Affine3A::from_translation(rng.dir() * rng.f32().cbrt()));
+        leaves.merge(&c);
+    }
+    assert!(leaves.is_foliage() && !g.is_foliage());
+    let t = leaves.thin(0.2);
+    assert_eq!(t.tri_count(), 80);
+    assert!(t.area() > leaves.area() * 0.6, "coverage {} of {}", t.area(), leaves.area());
+
     let mut o = g.clone();
     o.optimize();
     solid("optimize", &o, g.volume(), 1e-3);

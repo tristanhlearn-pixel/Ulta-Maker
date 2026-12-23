@@ -53,6 +53,70 @@ impl Geo {
         out
     }
 
+    /// Connected component of each triangle, and how many there are.
+    pub fn components(&self) -> (Vec<u32>, usize) {
+        let weld = self.weld_map(self.default_eps());
+        let mut parent: Vec<u32> = (0..self.pos.len() as u32).collect();
+        fn find(p: &mut [u32], mut i: u32) -> u32 {
+            while p[i as usize] != i {
+                p[i as usize] = p[p[i as usize] as usize];
+                i = p[i as usize];
+            }
+            i
+        }
+        for t in self.idx.chunks_exact(3) {
+            let a = find(&mut parent, weld[t[0] as usize]);
+            for o in &t[1..] {
+                let b = find(&mut parent, weld[*o as usize]);
+                parent[b as usize] = a;
+            }
+        }
+        let mut ids = std::collections::HashMap::new();
+        let c = (0..self.tri_count()).map(|t| { let r = find(&mut parent, weld[self.idx[t * 3] as usize]); let n = ids.len() as u32; *ids.entry(r).or_insert(n) }).collect();
+        (c, ids.len())
+    }
+
+    /// True for clouds of small separate cards, such as leaves, needles and grass.
+    pub fn is_foliage(&self) -> bool {
+        if self.tri_count() < 24 {
+            return false;
+        }
+        let (_, n) = self.components();
+        n >= 12 && self.tri_count() / n <= 16 && self.open_edges() > n
+    }
+
+    /// Foliage LOD: keeps an even spread of the cards and enlarges them to cover for the rest.
+    /// Ordinary simplification would erase cards and leave the plant bare.
+    pub fn thin(&self, ratio: f32) -> Geo {
+        let (comp, n) = self.components();
+        let keep = ((n as f32 * ratio).round() as usize).clamp(3.min(n), n);
+        // Golden-ratio ordering picks an even subset, and each level is a subset of the one before.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|a, b| (*a as f64 * 0.618_033_988_7).fract().total_cmp(&(*b as f64 * 0.618_033_988_7).fract()));
+        let mut on = vec![false; n];
+        order[..keep].iter().for_each(|i| on[*i] = true);
+        let grow = (n as f32 / keep as f32).powf(0.42);
+        let mut owner = vec![u32::MAX; self.pos.len()];
+        let mut mid = vec![(Vec3::ZERO, 0.0f32); n];
+        for (c, i) in self.idx.iter().enumerate() {
+            let k = comp[c / 3];
+            if owner[*i as usize] == u32::MAX {
+                owner[*i as usize] = k;
+                mid[k as usize].0 += self.pos[*i as usize];
+                mid[k as usize].1 += 1.0;
+            }
+        }
+        let mut g = self.clone();
+        for (i, p) in g.pos.iter_mut().enumerate() {
+            if owner[i] != u32::MAX {
+                let m = mid[owner[i] as usize];
+                let c = m.0 / m.1;
+                *p = c + (*p - c) * grow;
+            }
+        }
+        g.filter_tris(|t| on[comp[t] as usize])
+    }
+
     /// Reorders for GPU vertex cache, overdraw and fetch efficiency. Shape is unchanged.
     pub fn optimize(&mut self) {
         if self.is_empty() {

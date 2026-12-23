@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 
 const TEMPLATE: &str = include_str!("shaders/material.wesl");
-pub const MAX_USER_TEXTURES: usize = 4;
+pub const MAX_USER_TEXTURES: usize = 8;
 pub const MAX_UNIFORMS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
@@ -42,7 +42,7 @@ macro_rules! extension {
     ($name:ident, $prepass:expr) => {
         #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
         #[data(50, UltraParams, binding_array(101))]
-        #[bindless(index_table(range(50..67), binding(100)))]
+        #[bindless(index_table(range(50..68), binding(100)))]
         #[bind_group_data(UltraKey)]
         pub struct $name {
             pub params: UltraParams,
@@ -62,14 +62,19 @@ macro_rules! extension {
             #[sampler(60)]
             pub t4: Option<Handle<Image>>,
             #[texture(61)]
-            #[sampler(62)]
             pub t5: Option<Handle<Image>>,
-            #[texture(63)]
-            #[sampler(64)]
+            #[texture(62)]
             pub t6: Option<Handle<Image>>,
-            #[texture(65)]
-            #[sampler(66)]
+            #[texture(63)]
             pub t7: Option<Handle<Image>>,
+            #[texture(64)]
+            pub t8: Option<Handle<Image>>,
+            #[texture(65)]
+            pub t9: Option<Handle<Image>>,
+            #[texture(66)]
+            pub t10: Option<Handle<Image>>,
+            #[texture(67)]
+            pub t11: Option<Handle<Image>>,
             pub shader: u64,
         }
         impl From<&$name> for UltraParams {
@@ -246,8 +251,10 @@ impl MatSpec {
         let mut samplers = String::new();
         let names = ["tex0", "tex1", "tex2", "tex3"].into_iter().map(String::from).chain(self.textures.iter().map(|t| t.0.clone()));
         for (i, n) in names.enumerate() {
+            // Extra textures share the first one's sampler, keeping within sampler limits everywhere.
+            let k = i.min(4);
             samplers += &format!(
-                "fn {n}(uv: vec2<f32>) -> vec4<f32> {{\n@if(BINDLESS)\n    return textureSampleBias(bindless_textures_2d[ultra_indices[g_slot].T{i}], bindless_samplers_filtering[ultra_indices[g_slot].S{i}], uv, view.mip_bias);\n@if(!BINDLESS)\n    return textureSampleBias(ut{i}, us{i}, uv, view.mip_bias);\n}}\nfn {n}_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n@if(BINDLESS)\n    return textureSampleLevel(bindless_textures_2d[ultra_indices[g_slot].T{i}], bindless_samplers_filtering[ultra_indices[g_slot].S{i}], uv, lod);\n@if(!BINDLESS)\n    return textureSampleLevel(ut{i}, us{i}, uv, lod);\n}}\n"
+                "fn {n}(uv: vec2<f32>) -> vec4<f32> {{\n@if(BINDLESS)\n    return textureSampleBias(bindless_textures_2d[ultra_indices[g_slot].T{i}], bindless_samplers_filtering[ultra_indices[g_slot].S{k}], uv, view.mip_bias);\n@if(!BINDLESS)\n    return textureSampleBias(ut{i}, us{k}, uv, view.mip_bias);\n}}\nfn {n}_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n@if(BINDLESS)\n    return textureSampleLevel(bindless_textures_2d[ultra_indices[g_slot].T{i}], bindless_samplers_filtering[ultra_indices[g_slot].S{k}], uv, lod);\n@if(!BINDLESS)\n    return textureSampleLevel(ut{i}, us{k}, uv, lod);\n}}\n"
             );
         }
         let user: String = self.uniforms.iter().enumerate().map(|(i, u)| format!("    let {} = U.user[{i}]{};\n", u.0, swizzle(u.2))).collect();
@@ -280,7 +287,7 @@ pub fn create(world: &mut World, name: &str, spec: &MatSpec) -> Mat {
     let t = |i: usize| spec.textures.get(i).map(|t| t.1.clone());
     macro_rules! ext {
         ($t:ident) => {
-            $t { params: spec.params(), t0: spec.maps.albedo.clone(), t1: spec.maps.normal.clone(), t2: spec.maps.orm.clone(), t3: spec.maps.emissive.clone(), t4: t(0), t5: t(1), t6: t(2), t7: t(3), shader }
+            $t { params: spec.params(), t0: spec.maps.albedo.clone(), t1: spec.maps.normal.clone(), t2: spec.maps.orm.clone(), t3: spec.maps.emissive.clone(), t4: t(0), t5: t(1), t6: t(2), t7: t(3), t8: t(4), t9: t(5), t10: t(6), t11: t(7), shader }
         };
     }
     if spec.moves_vertices() {

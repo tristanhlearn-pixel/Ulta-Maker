@@ -11,6 +11,7 @@ mod logs;
 mod mat;
 mod post;
 mod script;
+mod terrain;
 mod tex;
 
 use serde_json::{Value, json};

@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
 #[derive(Resource, Default)]
 pub struct Kernels(HashMap<u64, wgpu::ComputePipeline>);
@@ -29,15 +30,60 @@ pub fn validate(src: &str) -> Result<(), String> {
 
 /// Compiles (cached) and runs `main`, waiting for the results.
 pub fn run(world: &mut World, src: &str, binds: &[Bind], groups: [u32; 3]) -> Result<Vec<Vec<u8>>, String> {
+    start(world, src, "main", binds, groups)?.wait()
+}
+
+/// Work on the GPU whose results arrive a frame or two later.
+pub struct Job {
+    device: RenderDevice,
+    reads: Vec<wgpu::Buffer>,
+    left: Arc<AtomicUsize>,
+}
+
+impl Job {
+    /// Results, if they are ready. Never blocks.
+    pub fn poll(&self) -> Option<Vec<Vec<u8>>> {
+        let _ = self.device.wgpu_device().poll(wgpu::PollType::Poll);
+        (self.left.load(Ordering::Acquire) == 0).then(|| self.read())
+    }
+    pub fn wait(self) -> Result<Vec<Vec<u8>>, String> {
+        self.device.wgpu_device().poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).map_err(|e| format!("GPU wait failed: {e}"))?;
+        Ok(self.read())
+    }
+    fn read(&self) -> Vec<Vec<u8>> {
+        self.reads.iter().map(|r| r.slice(..).get_mapped_range().map(|m| m.to_vec()).unwrap_or_default()).collect()
+    }
+}
+
+pub fn start(world: &mut World, src: &str, entry: &str, binds: &[Bind], groups: [u32; 3]) -> Result<Job, String> {
     let Some(device) = world.get_resource::<RenderDevice>().cloned() else { return Err("no GPU device is available".into()) };
     let queue = world.resource::<RenderQueue>().clone();
     let dev = device.wgpu_device();
     let mut cache = world.get_resource_or_init::<Kernels>();
-    let key = hash(src);
+    let key = hash((src, entry));
     if !cache.0.contains_key(&key) {
         validate(src)?;
         let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ultra kernel"), source: wgpu::ShaderSource::Wgsl(src.into()) });
-        let p = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ultra kernel"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+        // Written out rather than inferred, so code that happens not to use an input still fits.
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = binds
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupLayoutEntry {
+                binding: i as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: match b {
+                    Bind::Uniform(_) => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    Bind::Storage(_) => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                    Bind::Out(_) => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None },
+                    Bind::Texture(_) => wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    Bind::Sampler(_) => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                },
+                count: None,
+            })
+            .collect();
+        let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries });
+        let layout = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+        let p = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ultra kernel"), layout: Some(&layout), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
         cache.0.insert(key, p);
     }
     let pipeline = &cache.0[&key];
@@ -83,16 +129,10 @@ pub fn run(world: &mut World, src: &str, binds: &[Bind], groups: [u32; 3]) -> Re
         }
     }
     queue.submit([enc.finish()]);
+    let left = Arc::new(AtomicUsize::new(reads.len()));
     for r in &reads {
-        r.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let l = left.clone();
+        r.slice(..).map_async(wgpu::MapMode::Read, move |_| { l.fetch_sub(1, Ordering::Release); });
     }
-    dev.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).map_err(|e| format!("GPU wait failed: {e}"))?;
-    Ok(reads
-        .iter()
-        .map(|r| {
-            let v = r.slice(..).get_mapped_range().map(|m| m.to_vec()).unwrap_or_default();
-            r.unmap();
-            v
-        })
-        .collect())
+    Ok(Job { device, reads, left })
 }

@@ -25,6 +25,10 @@ import bevy_pbr::render::mesh_view_bindings::globals as view_globals;
 import bevy_pbr::render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing};
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(!PREPASS_PIPELINE && DEPTH_PREPASS)
+import bevy_pbr::prepass::utils::prepass_depth;
+@if(!PREPASS_PIPELINE && DEPTH_PREPASS)
+import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 
 @if(PREPASS_PIPELINE)
 @group(0) @binding(1) var<uniform> prepass_globals: Globals;
@@ -39,7 +43,7 @@ struct UltraParams {
 };
 
 @if(BINDLESS) {
-struct UltraBindings { data: u32, T0: u32, S0: u32, T1: u32, S1: u32, T2: u32, S2: u32, T3: u32, S3: u32, T4: u32, S4: u32, T5: u32, S5: u32, T6: u32, S6: u32, T7: u32, S7: u32 };
+struct UltraBindings { data: u32, T0: u32, S0: u32, T1: u32, S1: u32, T2: u32, S2: u32, T3: u32, S3: u32, T4: u32, S4: u32, T5: u32, T6: u32, T7: u32, T8: u32, T9: u32, T10: u32, T11: u32 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> ultra_indices: array<UltraBindings>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> ultra_array: array<UltraParams>;
 }
@@ -56,11 +60,12 @@ struct UltraBindings { data: u32, T0: u32, S0: u32, T1: u32, S1: u32, T2: u32, S
 @group(constants::MATERIAL_BIND_GROUP) @binding(59) var ut4: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(60) var us4: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(61) var ut5: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(62) var us5: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(63) var ut6: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(64) var us6: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(65) var ut7: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(66) var us7: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(62) var ut6: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(63) var ut7: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(64) var ut8: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(65) var ut9: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(66) var ut10: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(67) var ut11: texture_2d<f32>;
 }
 
 var<private> g_slot: u32;
@@ -119,11 +124,24 @@ fn wind_sway(p: vec3<f32>, origin: vec3<f32>, t: f32, amount: f32) -> vec3<f32> 
     return p + vec3<f32>(sway.x * k + flutter * k, -k * k * 0.25 / max(h, 0.1), sway.y * k + flutter * k);
 }
 
+/// Metres between this surface and whatever is visible behind it along the view ray; for water,
+/// glass and force fields. Returns 1000 where nothing is known.
+fn behind(c: Ctx) -> f32 {
+@if(!PREPASS_PIPELINE && DEPTH_PREPASS) {
+    let scene = depth_ndc_to_view_z(max(prepass_depth(c.frag, 0u), 1e-7));
+    let here = depth_ndc_to_view_z(c.frag.z);
+    // Along the ray, not straight ahead.
+    return (here - scene) * c.dist / max(-here, 0.001);
+}
+    return 1000.0;
+}
+
 //@FUNCTIONS
 
-fn deform(p0: vec3<f32>, n0: ptr<function, vec3<f32>>, lp: vec3<f32>, origin: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, time: f32, tag: u32) -> vec3<f32> {
+fn deform(p0: vec3<f32>, n0: ptr<function, vec3<f32>>, lp: vec3<f32>, origin: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, mask_io: ptr<function, vec2<f32>>, time: f32, tag: u32) -> vec3<f32> {
     var p = p0;
     var n = *n0;
+    var mask = *mask_io;
     let U = params();
     if U.emissive.w != 0.0 { p = wind_sway(p, origin, time, U.emissive.w); }
     //@USER_VERTEX
@@ -131,6 +149,7 @@ fn deform(p0: vec3<f32>, n0: ptr<function, vec3<f32>>, lp: vec3<f32>, origin: ve
         //@VERTEX
     }
     *n0 = n;
+    *mask_io = mask;
     return p;
 }
 
@@ -157,10 +176,14 @@ fn vertex(v_in: Vertex) -> VertexOutput {
     var color = vec4<f32>(1.0);
 @if(VERTEX_COLORS)
     color = v.color;
+    var mask = vec2<f32>(1.0, 0.5);
+@if(VERTEX_UVS_B)
+    mask = v.uv_b;
+    var prev_mask = mask;
     let t = load_time();
     g_time = t;
     let w = mesh_functions::mesh_position_local_to_world(model, vec4<f32>(v.position, 1.0));
-    let p = deform(w.xyz, &n, v.position, world[3].xyz, uv, color, t, tag);
+    let p = deform(w.xyz, &n, v.position, world[3].xyz, uv, color, &mask, t, tag);
     out.world_position = vec4<f32>(p, 1.0);
     out.position = position_world_to_clip(p);
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -170,7 +193,7 @@ fn vertex(v_in: Vertex) -> VertexOutput {
 @if(VERTEX_UVS_A)
     out.uv = uv;
 @if(VERTEX_UVS_B)
-    out.uv_b = v.uv_b;
+    out.uv_b = mask;
 @if(VERTEX_COLORS)
     out.color = color;
 @if(!PREPASS_PIPELINE)
@@ -184,7 +207,7 @@ fn vertex(v_in: Vertex) -> VertexOutput {
     let prev_model = mesh_functions::get_previous_world_from_local(inst);
     var pn = n;
     let pw = mesh_functions::mesh_position_local_to_world(prev_model, vec4<f32>(v.position, 1.0));
-    out.previous_world_position = vec4<f32>(deform(pw.xyz, &pn, v.position, mesh_functions::get_previous_world_from_local(inst)[3].xyz, uv, color, t - load_dt(), tag), 1.0);
+    out.previous_world_position = vec4<f32>(deform(pw.xyz, &pn, v.position, mesh_functions::get_previous_world_from_local(inst)[3].xyz, uv, color, &prev_mask, t - load_dt(), tag), 1.0);
 }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = inst;

@@ -752,6 +752,8 @@ fn summary(w: &mut World, tag: Option<String>, near: Option<[f32; 4]>, all: bool
     let total = ents.len();
     let tagged: Option<Vec<f64>> = tag.as_ref().and_then(|t| script::exec(w, &format!("(function() local o = {{}} for _, e in world.all({t:?}) do table.insert(o, tostring(e.id)) end return table.concat(o, ' ') end)()"), Duration::from_secs(5)).ok()).map(|s| s.trim_matches('"').split(' ').filter_map(|x| x.parse().ok()).collect());
     for (e, n) in ents {
+        // Streamed ground and scatter are summarised on their own line.
+        if n == "unnamed" || n == "ground" && w.contains_resource::<crate::terrain::Terrain>() || n.starts_with("scatter ") { continue; }
         if tagged.as_ref().is_some_and(|t| !t.contains(&world_api::id(e))) { continue; }
         let p = w.get::<Transform>(e).map_or(Vec3::ZERO, |t| t.translation);
         if near.is_some_and(|[x, y, z, d]| p.distance(vec3(x, y, z)) > d) { continue; }
@@ -769,6 +771,7 @@ fn summary(w: &mut World, tag: Option<String>, near: Option<[f32; 4]>, all: bool
     r.line(format!("game {g}, {total} top-level entities, {tris} triangles at full detail; sun elevation {:.0} azimuth {:.0} intensity {:.2}, exposure {:+.1}, fog {:.4}", v.sun_elevation, v.sun_azimuth, v.sun_intensity, v.exposure, v.fog_density));
     let cam = w.query_filtered::<&Transform, With<MainCamera>>().single(w).map(|t| (t.translation, *t.forward())).unwrap_or_default();
     r.line(format!("camera at ({:.1}, {:.1}, {:.1}) facing ({:.2}, {:.2}, {:.2})", cam.0.x, cam.0.y, cam.0.z, cam.1.x, cam.1.y, cam.1.z));
+    if let Some(t) = crate::terrain::stats(w) { r.line(t); }
     let cap = if all { 400 } else { 60 };
     let n = rows.len();
     for (name, v) in rows.into_iter().take(cap) {
