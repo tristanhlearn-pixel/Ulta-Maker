@@ -99,6 +99,8 @@ struct Look {
     high: bool,
     anim: Option<String>,
     distance: Option<f32>,
+    /// Length of an effect strip.
+    seconds: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -637,7 +639,7 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     w.resource_mut::<script::Running>().0 = false;
     {
         let mut s = w.resource_mut::<EnvState>();
-        s.env = env::Env { cloud_cover: 0.35, sun_azimuth: 40.0, sun_elevation: 42.0, top: vec3(0.28, 0.38, 0.52), horizon: vec3(0.62, 0.66, 0.70), ground: vec3(0.28, 0.27, 0.26), shadow_distance: 60.0, ambient: 1.0, ..default() };
+        s.env = env::Env { cloud_cover: 0.35, sun_azimuth: 40.0, sun_elevation: 42.0, top: vec3(0.20, 0.30, 0.46), horizon: vec3(0.50, 0.55, 0.60), ground: vec3(0.20, 0.19, 0.18), shadow_distance: 60.0, ..default() };
         s.dirty = true;
     }
     let mut res = || -> Out {
@@ -677,19 +679,39 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                     s?
                 }
             }
+            "fx" => {
+                run(w, "world.spawn({name='__floor', model=geo.plane(200, 200), material='#6f7072 rough=0.95', body='static'}) and nil".into())?;
+                run(w, format!("(function() local e = world.spawn({{name='__fx'}}) __fx = world.fx({name:?}, {{uniforms={par}, pos=vec3(0, 0.3, 0)}}) end)()"))?;
+                w.resource_mut::<script::Running>().0 = true;
+                let n = a.frames.unwrap_or(6).clamp(2, 24);
+                let total = a.seconds.unwrap_or(2.0).clamp(0.05, 60.0);
+                let d = a.distance.unwrap_or(9.0);
+                let v = [View::At { pos: [d * 0.62, d * 0.42, -d * 0.75], look: [0.0, d * 0.14, 0.0] }];
+                let mut out = Vec::new();
+                for i in 0..n {
+                    // Earlier moments are closer together, where most effects do their work.
+                    let at = |i: u32| (i as f32 / n as f32).powf(1.5) * total;
+                    for _ in 0..(((at(i + 1) - at(i)) as f64 / TICK).round() as u32).max(1) { e.frame(TICK); }
+                    let mut s = render_views(e, &v, None, a.size.map_or(uvec2(500, 380), UVec2::from), a.high, None)?;
+                    s[0].0 = format!("{:.2}s", at(i + 1));
+                    out.extend(s);
+                }
+                script::exec(e.world(), "__fx:destroy() __fx = nil", Duration::from_secs(5))?;
+                out
+            }
             "materials" => {
-                run(w, format!("(function() local m = {name:?} world.spawn({{name='__a', model=geo.sphere(0.5, {{segs=64}}), material=m, pos=vec3(-1.15, 0.5, 0)}}) world.spawn({{name='__b', model=geo.box(0.9, 0.9, 0.9, {{bevel=0.05, bevelSegs=3}}), material=m, pos=vec3(0.1, 0.45, 0), rot=vec3(0, 28, 0)}}) world.spawn({{name='__c', model=geo.torus(0.35, 0.15, {{segs=64, sides=24}}):rotate(vec3(70, 0, 0)), material=m, pos=vec3(1.3, 0.5, 0)}}) world.spawn({{name='__floor', model=geo.plane(40, 40), material='#6b6c6e rough=0.9'}}) world.spawn({{name='__wall', model=geo.plane(5, 3):rotate(vec3(90, 0, 0)), material=m, pos=vec3(0, 1.5, 1.6), rot=vec3(0, 180, 0)}}) end)()"))?;
+                run(w, format!("(function() local m = {name:?} world.spawn({{name='__a', model=geo.sphere(0.5, {{segs=64}}):masks(), material=m, pos=vec3(-1.15, 0.5, 0)}}) world.spawn({{name='__b', model=geo.box(0.9, 0.9, 0.9, {{bevel=0.05, bevelSegs=3, segs=6}}):masks(), material=m, pos=vec3(0.1, 0.45, 0), rot=vec3(0, 28, 0)}}) world.spawn({{name='__c', model=geo.torus(0.35, 0.15, {{segs=64, sides=24}}):rotate(vec3(70, 0, 0)):masks(), material=m, pos=vec3(1.3, 0.5, 0)}}) world.spawn({{name='__floor', model=geo.plane(40, 40), material='#6b6c6e rough=0.9'}}) world.spawn({{name='__wall', model=geo.plane(5, 3):rotate(vec3(90, 0, 0)), material=m, pos=vec3(0, 1.5, 1.6), rot=vec3(0, 180, 0)}}) end)()"))?;
                 render_views(e, &[View::At { pos: [0.6, 1.3, -3.4], look: [0.05, 0.55, 0.0] }], None, a.size.map_or(uvec2(960, 540), UVec2::from), a.high, None)?.into_iter().map(|(_, i)| (name.to_string(), i)).collect()
             }
             "textures" => {
                 let n = name.to_string();
-                run(w, format!("(function() world.material('__t', {{texture={n:?}}}) for i, m in {{'albedo', 'normal', 'orm'}} do pcall(function() world.material('__' .. m, {{textures={{pic={n:?} .. ':' .. m}}, unlit=true, surface='s.albedo = pic(c.uv).rgb;'}}) world.spawn({{name='__p', model=geo.plane(1, 1):rotate(vec3(90, 0, 0)), material='__' .. m, pos=vec3((i - 2) * 1.05, 0, 0), rot=vec3(0, 180, 0)}}) end) end end)()"))?;
+                run(w, format!("(function() world.material('__t', {{texture={n:?}}}) for i, m in {{'albedo', 'normal', 'orm'}} do pcall(function() world.material('__' .. m, {{textures={{pic={n:?} .. ':' .. m}}, unlit=true, surface='s.albedo = pic(c.uv).rgb;'}}) world.spawn({{name='__p', model=geo.plane(1, 1):rotate(vec3(90, 0, 0)), material='__' .. m, pos=vec3((2 - i) * 1.05, 0, 0), rot=vec3(0, 180, 0)}}) end) end end)()"))?;
                 r.line("albedo | normal (blue-ish) with height in alpha | red=occlusion green=roughness blue=metal");
                 let old = e.world().resource::<EnvState>().env.clone();
                 { let mut s = e.world().resource_mut::<EnvState>(); s.env = env::Env { sky: env::SkyKind::Color(Vec3::splat(0.05)), tonemap: bevy::core_pipeline::tonemapping::Tonemapping::None, bloom: 0.0, ..old }; s.dirty = true; }
                 render_views(e, &[View::At { pos: [0.0, 0.0, -2.05], look: [0.0, 0.0, 0.0] }], None, a.size.map_or(uvec2(1500, 520), UVec2::from), a.high, None)?
             }
-            k => return Err(format!("cannot preview \"{k}\"; use models, materials, textures, prefabs, anims or files. Spawn anything else with exec and look at the scene")),
+            k => return Err(format!("cannot preview \"{k}\"; use models, materials, textures, prefabs, anims, fx or files. Spawn anything else with exec and look at the scene")),
         };
         r.sheet(shots);
         Ok(())

@@ -543,6 +543,15 @@ function world.env(t)
 	for k, v in t do envNow[k] = v end
 	E.env(t)
 end
+-- Fullscreen effects: world.post("name", {code=..., uniforms=...}) adds one, world.post("name", nil) removes it.
+-- A plain name loads post/<name>.luau.
+function world.post(name, t)
+	if t == nil and E.exists("post", name) and select("#", name) == 1 and not world._fx[name] then t = E.load("post", name) end
+	world._fx[name] = t ~= nil or nil
+	E.post(name, t)
+end
+world._fx = {}
+function world.postSet(name, k, v) E.postSet(name, k, v) end
 function world.getEnv() return table.clone(envNow) end
 function world.sunDir() return E.sunDir() end
 function world.material(name, t) E.defineMaterial(name, t) return name end
@@ -554,6 +563,74 @@ function world.save(name, data) E.save(name, data) end
 function world.loadSave(name) return E.loadSave(name) end
 function world.timeScale(s) E.timeScale(s) end
 function world.screen() return E.screenSize() end
+
+---------------------------------------------------------------- effects
+local fxCache = {}
+local Fx = {}
+Fx.__index = Fx
+-- Lets the remaining particles finish.
+function Fx:stop() for _, i in self.ids do pcall(E.fxCtl, i, true) end if self.light and self.light.alive then self.light:destroy() end end
+function Fx:destroy() for _, i in self.ids do E.despawn(i) end if self.light and self.light.alive then self.light:destroy() end end
+function Fx:rate(r) for _, i in self.ids do pcall(E.fxCtl, i, nil, r) end return self end
+function Fx:attract(p) for _, i in self.ids do pcall(E.fxCtl, i, nil, nil, p) end return self end
+function Fx:move(p, r) for _, i in self.ids do if E.alive(i) then E.setPos(i, p) if r then E.setRot(i, r) end end end return self end
+local fxSeed = 0
+-- world.fx("explosion", {pos=..., rot=..., scale=1, parent=entity, uniforms={...}}). `dir` points the effect's up axis.
+function world.fx(what, o)
+	o = o or {}
+	check("fx options", o, set("pos", "rot", "dir", "scale", "parent", "uniforms", "color"))
+	local def = if type(what) == "table" then what else E.load("fx", what)
+	local label = if type(what) == "table" then "inline effect" else "fx/" .. what
+	local c = fxCache[def]
+	if not c then
+		c = { handles = {} }
+		local layers = def.layers
+		if layers then
+			check(label, def, set("layers", "light", "shake", "sound"))
+			for i, l in layers do c.handles[i] = E.fxDef(`{label} layer {i}`, l) end
+			c.light, c.shake, c.sound = def.light, def.shake, def.sound
+		else
+			local l = table.clone(def)
+			c.light, c.shake, c.sound = l.light, l.shake, l.sound
+			l.light, l.shake, l.sound = nil, nil, nil
+			c.handles[1] = E.fxDef(label, l)
+		end
+		fxCache[def] = c
+	end
+	local rot = o.rot or zero
+	if o.dir then rot = lookRotation(o.dir, if math.abs(o.dir:unit().y) > 0.99 then vec3(1, 0, 0) else nil) * quat(vec3(-90, 0, 0)) end
+	local sc = o.scale or 1
+	if type(sc) == "number" then sc = vec3(sc, sc, sc) end
+	local h = setmetatable({ ids = {} }, Fx)
+	for i, d in c.handles do
+		fxSeed += 1
+		h.ids[i] = E.fx(d, o.pos or zero, rot, sc, o.parent and o.parent.id, fxSeed, o.uniforms)
+	end
+	local at = o.parent and E.toWorld(o.parent.id, o.pos or zero) or o.pos or zero
+	if c.light then
+		local l = table.clone(c.light)
+		local fade = l.fade
+		l.fade = nil
+		local e = world.spawn({ name = "fxlight", pos = o.pos or zero, parent = o.parent, light = l })
+		h.light = e
+		if fade then
+			local t, full = 0, l.intensity or 1
+			local u
+			u = world.onUpdate(function(dt)
+				t += dt
+				if not e.alive then u.dead = true return end
+				if t >= fade then u.dead = true e:destroy() return end
+				l.intensity = full * (1 - t / fade) ^ 2
+				E.light(e.id, l)
+			end)
+		end
+	end
+	if c.shake then world.camera.shake(c.shake * clamp(1.4 - V.magnitude(at - cam.pos) / 40, 0, 1)) end
+	if c.sound and world.sound then world.sound(c.sound, { pos = at }) end
+	return h
+end
+-- A ribbon that follows an entity: {width=, endWidth=, life=, color=, material=, offset=, normal=}.
+function world.trail(e, o) return wrap(E.trail(e.id, o or {}), "trail") end
 
 -- Swaps an entity for physical chunks of its own shape.
 function world.shatter(e, o)

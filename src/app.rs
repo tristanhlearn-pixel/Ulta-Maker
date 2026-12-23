@@ -33,7 +33,7 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
     if headless {
         plugins = plugins.disable::<bevy::winit::WinitPlugin>().disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
     }
-    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, script::plugin)).insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
+    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, crate::post::plugin, crate::fx::plugin, script::plugin)).insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
     app.add_plugins((bevy::pbr::wireframe::WireframePlugin::default(), avian3d::prelude::PhysicsDebugPlugin));
     show_colliders(app.world_mut(), false);
     app.add_systems(PostUpdate, env::follow_camera.before(bevy::transform::TransformSystems::Propagate));
@@ -121,7 +121,7 @@ impl Engine {
         fn any<T: Asset>(w: &World) -> bool {
             w.get_resource::<Messages<AssetEvent<T>>>().is_some_and(|m| !m.is_empty())
         }
-        any::<Mesh>(w) || any::<Image>(w) || any::<Shader>(w) || any::<mat::SolidMat>(w) || any::<mat::WarpMat>(w) || any::<StandardMaterial>(w) || any::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>(w)
+        any::<Mesh>(w) || any::<Image>(w) || any::<Shader>(w) || any::<mat::SolidMat>(w) || any::<mat::WarpMat>(w) || any::<crate::fx::FxMat>(w) || any::<bevy::render::storage::ShaderBuffer>(w) || any::<StandardMaterial>(w) || any::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>(w)
     }
 
     pub fn set_rendering(&mut self, on: bool) {
@@ -156,8 +156,15 @@ impl Engine {
         // Shaders compile on worker threads; nothing may be missing from the picture.
         self.frame(0.0);
         let start = std::time::Instant::now();
-        while self.compiling() && start.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_millis(4));
+        // Work queued while drawing only shows up as pending a frame later, hence two quiet frames.
+        let mut quiet = 0;
+        while quiet < 2 && start.elapsed() < Duration::from_secs(120) {
+            if self.compiling() {
+                quiet = 0;
+                std::thread::sleep(Duration::from_millis(4));
+            } else {
+                quiet += 1;
+            }
             self.frame(0.0);
         }
         for _ in 0..settle {

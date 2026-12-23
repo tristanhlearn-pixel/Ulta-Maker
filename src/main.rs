@@ -3,11 +3,13 @@ mod agent;
 mod anim;
 mod app;
 mod env;
+mod fx;
 mod gltf_in;
 mod gpu;
 mod ibl;
 mod logs;
 mod mat;
+mod post;
 mod script;
 mod tex;
 

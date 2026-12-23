@@ -91,6 +91,8 @@ pub fn reset(world: &mut World) {
     world.insert_resource(Layers::default());
     world.insert_resource(Contacts::default());
     world.insert_resource(Shapes::default());
+    world.resource_mut::<crate::post::Effects>().list.clear();
+    world.insert_resource(crate::fx::Cache::default());
     world.insert_resource(Gravity(Vec3::NEG_Y * 19.62));
 }
 
@@ -452,8 +454,8 @@ pub fn set_env(world: &mut World, t: LuaTable) -> LuaResult<()> {
     macro_rules! col { ($($k:literal => $f:ident),*) => { $( if let Some(v) = o.get::<Col>($k)? { e.$f = v.0.truncate(); } )* }; }
     num!("clouds" => cloud_cover, "cloudScale" => cloud_scale, "stars" => stars, "sunElevation" => sun_elevation, "sunAzimuth" => sun_azimuth, "sun" => sun_intensity, "sunSoftness" => sun_soft, "shadowDistance" => shadow_distance,
         "ambient" => ambient, "ambientFlat" => ambient_flat, "fog" => fog_density, "fogSun" => fog_sun, "volumetric" => volumetric, "exposure" => exposure, "contrast" => contrast, "saturation" => saturation, "temperature" => temperature, "tint" => tint,
-        "bloom" => bloom, "bloomThreshold" => bloom_threshold, "ao" => ao, "aoRadius" => ao_radius, "motionBlur" => motion_blur, "vignette" => vignette, "chroma" => chroma, "distortion" => distortion, "sharpen" => sharpen);
-    col!("top" => top, "horizon" => horizon, "ground" => ground, "cloudColor" => cloud_color, "sunColor" => sun_color, "ambientColor" => ambient_color);
+        "bloom" => bloom, "bloomThreshold" => bloom_threshold, "ao" => ao, "aoRadius" => ao_radius, "motionBlur" => motion_blur, "vignette" => vignette, "chroma" => chroma, "distortion" => distortion, "sharpen" => sharpen, "grain" => grain);
+    col!("top" => top, "horizon" => horizon, "ground" => ground, "cloudColor" => cloud_color, "sunColor" => sun_color, "ambientColor" => ambient_color, "lift" => lift, "gain" => gain);
     if let Some(v) = o.get::<V2>("cloudOffset")? { e.cloud_offset = v.0; }
     if let Some(v) = o.get::<Col>("fogColor")? { e.fog_color = Some(v.0.truncate()); }
     if let Some(v) = o.get::<bool>("shadows")? { e.sun_shadows = v; }
@@ -841,6 +843,54 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     }));
     f!("screenSize", |_, ()| with(|w| { let c = w.query_filtered::<&Camera, With<MainCamera>>().single(w).map_err(LuaError::external)?; let s = c.logical_viewport_size().unwrap_or(vec2(1280.0, 720.0)); Ok(V3(s.extend(0.0))) }));
     f!("env", |_, t: LuaTable| with(|w| set_env(w, t)));
+    // Effects
+    f!("fxDef", |lua, (name, t): (String, LuaTable)| with(|w| { let d = crate::fx::parse(w, lua, &name, t)?; let mut c = w.resource_mut::<crate::fx::Cache>(); c.defs.entry(String::new()).or_default().push(d); Ok(c.defs[""].len()) }));
+    f!("fx", |lua, (h, pos, rot, scale, parent, seed, user): (usize, V3, Rot, V3, Option<f64>, u32, Option<LuaTable>)| with(|w| {
+        let d = w.resource::<crate::fx::Cache>().defs[""][h - 1].clone();
+        let p = match parent { Some(p) => Some(ent(w, p)?), None => None };
+        let u = match user { Some(t) => t.pairs::<String, LuaValue>().map(|p| { let (k, v) = p?; Ok((k, uniform(&v, lua)?.0)) }).collect::<LuaResult<Vec<_>>>()?, None => vec![] };
+        Ok(id(crate::fx::spawn(w, &d, Transform { translation: pos.0, rotation: rot.0, scale: scale.0 }, p, seed, &u)?))
+    }));
+    f!("fxCtl", |_, (i, stop, rate, attract): (f64, Option<bool>, Option<f32>, Option<V3>)| with(|w| {
+        let e = ent(w, i)?;
+        if let Some(mut m) = w.get_mut::<crate::fx::Emitter>(e) { if let Some(s) = stop { m.stopped = s; } if let Some(r) = rate { m.rate = r.max(0.0); } if let Some(a) = attract { m.attract = Some(a.0); } }
+        Ok(())
+    }));
+    f!("trail", |lua, (i, t): (f64, LuaTable)| with(|w| {
+        let e = ent(w, i)?;
+        let o = Opts::new(Some(t), "trail");
+        let width = o.f("width", 0.1)?;
+        let c = o.get::<Col>("color")?.map_or(Vec4::ONE, |c| c.0);
+        let r = crate::fx::Ribbon::new(e, o.v3("offset", Vec3::ZERO)?, vec2(width, o.f("endWidth", 0.0)?), o.f("life", 0.4)?.max(0.02), o.get::<V3>("normal")?.map(|n| n.0.normalize_or(Vec3::Y)), c);
+        let m = assets::material(w, lua, &o.s("material")?.unwrap_or("trail".into()))?;
+        o.finish()?;
+        let mesh = w.resource_mut::<Assets<Mesh>>().add(Mesh::from(Triangle3d::default()));
+        let mut x = w.spawn((Owned, r, Name::new("trail"), Transform::IDENTITY, Visibility::default(), Mesh3d(mesh), bevy::camera::visibility::NoFrustumCulling, NotShadowCaster));
+        m.insert(&mut x);
+        Ok(id(x.id()))
+    }));
+    f!("post", |_, (name, t): (String, Option<LuaTable>)| with(|w| {
+        let Some(t) = t else { w.resource_mut::<crate::post::Effects>().list.retain(|e| e.name != name); return Ok(()) };
+        let what = format!("effect \"{name}\"");
+        let o = Opts::new(Some(t), what.as_str());
+        let hdr = match o.s("stage")?.as_deref() { None | Some("final") => false, Some("light") => true, Some(k) => return err(unknown(&format!("{what} stage"), k, ["final", "light"].into_iter())) };
+        let (code, functions, order) = (o.text("code")?, o.text("functions")?, o.f("order", 0.0)?);
+        let u = uniforms(o.get("uniforms")?, &what, 16)?;
+        let mut tex = Vec::new();
+        if let Some(t) = o.get::<LuaTable>("textures")? {
+            for p in t.pairs::<String, String>() { let (k, v) = p?; ident(&k, &what)?; let s = assets::texture(w, &v)?; tex.push((k, s.albedo.ok_or_else(|| LuaError::runtime(format!("{what}: {v} has no albedo map")))?)); }
+            if tex.len() > crate::post::MAX_TEXTURES { return err(format!("{what}: at most {} textures", crate::post::MAX_TEXTURES)); }
+        }
+        o.finish()?;
+        crate::post::set(w, &name, hdr, order, &code, &functions, u, tex).map_err(|e| LuaError::runtime(format!("{what}: shader error\n{e}")))
+    }));
+    f!("postSet", |lua, (name, k, v): (String, String, LuaValue)| with(|w| {
+        let v = uniform(&v, lua)?.0;
+        let mut fx = w.resource_mut::<crate::post::Effects>();
+        let Some(e) = fx.list.iter_mut().find(|e| e.name == name) else { return err(format!("no effect named \"{name}\"")) };
+        let names: Vec<String> = e.uniforms.iter().map(|u| u.0.clone()).collect();
+        match e.uniforms.iter_mut().find(|u| u.0 == k) { Some(u) => { u.1 = v; Ok(()) } None => err(unknown(&format!("effect \"{name}\" uniforms"), &k, names.iter().map(|s| s.as_str()))) }
+    }));
     f!("sunDir", |_, ()| with(|w| Ok(V3(w.resource::<EnvState>().env.sun_dir()))));
     f!("key", |_, (n, how): (String, u8)| with(|w| {
         fn read<T: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(i: &ButtonInput<T>, k: T, how: u8) -> bool { match how { 0 => i.pressed(k), 1 => i.just_pressed(k), _ => i.just_released(k) } }

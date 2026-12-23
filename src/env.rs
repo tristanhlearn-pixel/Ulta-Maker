@@ -10,11 +10,11 @@ use bevy::pbr::{AtmosphereSettings, ContactShadows, DistanceFog, FogFalloff, Scr
 use bevy::post_process::{auto_exposure::AutoExposure, bloom::Bloom, dof::{DepthOfField, DepthOfFieldMode}, effect_stack::{ChromaticAberration, LensDistortion, Vignette}, motion_blur::MotionBlur};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
-use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+use bevy::render::view::{ColorGrading, ColorGradingGlobal};
 
 /// Neutral exposure. Everything in scripts is relative to it: sun intensity 1 is clear daylight and
 /// emissive 1 is display white.
-pub const EV: f32 = 14.0;
+pub const EV: f32 = 14.35;
 pub const SUN_LUX: f32 = 130_000.0;
 /// Luminance that reads as 1.0 at neutral exposure.
 pub fn white() -> f32 {
@@ -71,8 +71,9 @@ pub struct Env {
     pub saturation: f32,
     pub temperature: f32,
     pub tint: f32,
-    pub shadows_gain: Vec4,
-    pub highlights_gain: Vec4,
+    pub lift: Vec3,
+    pub gain: Vec3,
+    pub grain: f32,
     pub bloom: f32,
     pub bloom_threshold: f32,
     pub ao: f32,
@@ -103,8 +104,8 @@ impl Default for Env {
             sky: SkyKind::Painted, top: vec3(0.10, 0.27, 0.62), horizon: vec3(0.55, 0.70, 0.86), ground: vec3(0.16, 0.15, 0.14), sky_code: String::new(), sky_functions: String::new(), sky_uniforms: vec![], sky_size: 512,
             cloud_cover: 0.0, cloud_scale: 1.0, cloud_offset: Vec2::ZERO, cloud_color: Vec3::ONE, stars: 0.0,
             sun_elevation: 45.0, sun_azimuth: 35.0, sun_color: vec3(1.0, 0.95, 0.87), sun_intensity: 1.0, sun_shadows: true, sun_soft: 0.0, shadow_distance: 150.0, shadow_cascades: 4, shadow_size: 2048,
-            ambient: 1.0, ambient_color: Vec3::ONE, ambient_flat: 0.0, fog_density: 0.0, fog_color: None, fog_sun: 0.6, volumetric: 0.0, volumetric_steps: 48, exposure: 0.0, auto_exposure: None,
-            tonemap: Tonemapping::AgX, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, shadows_gain: Vec4::ONE, highlights_gain: Vec4::ONE,
+            ambient: 0.8, ambient_color: Vec3::ONE, ambient_flat: 0.0, fog_density: 0.0, fog_color: None, fog_sun: 0.6, volumetric: 0.0, volumetric_steps: 48, exposure: 0.0, auto_exposure: None,
+            tonemap: Tonemapping::AcesFitted, contrast: 1.12, saturation: 1.08, temperature: 0.0, tint: 0.0, lift: Vec3::ZERO, gain: Vec3::ONE, grain: 0.0,
             bloom: 0.12, bloom_threshold: 0.0, ao: 1.0, ao_radius: 0.6, ssr: false, contact_shadows: true, dof: None, motion_blur: 0.0, vignette: 0.0, chroma: 0.0, distortion: 0.0, sharpen: 0.0, aa: Aa::Taa,
         }
     }
@@ -248,16 +249,12 @@ fn apply(world: &mut World) {
     let mut c = world.entity_mut(cam);
     c.insert((
         Hdr,
-        Exposure { ev100: EV - e.exposure },
+        // A real sunset is many times darker than noon; ease the camera open as eyes would.
+        Exposure { ev100: EV - e.exposure - if e.sky == SkyKind::Atmosphere { 3.0 * (1.0 - smooth(-4.0, 24.0, e.sun_elevation)) } else { 0.0 } },
         e.tonemap,
         DebandDither::Enabled,
         ShadowFilteringMethod::Gaussian,
-        ColorGrading {
-            global: ColorGradingGlobal { temperature: e.temperature, tint: e.tint, post_saturation: e.saturation, ..default() },
-            shadows: ColorGradingSection { contrast: e.contrast, gain: e.shadows_gain.x, ..default() },
-            midtones: ColorGradingSection { contrast: e.contrast, ..default() },
-            highlights: ColorGradingSection { contrast: e.contrast, gain: e.highlights_gain.x, ..default() },
-        },
+        ColorGrading { global: ColorGradingGlobal { temperature: e.temperature, tint: e.tint, ..default() }, ..default() },
         DepthPrepass,
         NormalPrepass,
     ));
@@ -283,12 +280,27 @@ fn apply(world: &mut World) {
     toggle!(aa == Aa::Fxaa, Fxaa::default(), Fxaa);
     c.insert(if aa == Aa::Msaa { Msaa::Sample4 } else { Msaa::Off });
     if aa == Aa::Taa || e.motion_blur > 0.0 { c.insert(MotionVectorPrepass); } else { c.remove::<MotionVectorPrepass>(); }
+    grade(world, &e);
+    let mut c = world.entity_mut(cam);
     if e.fog_density > 0.0 {
         let f = e.fog_color.unwrap_or(e.horizon);
         let sun = e.sun_color * e.fog_sun * e.sun_intensity;
         c.insert(DistanceFog { color: Color::linear_rgb(f.x, f.y, f.z), directional_light_color: Color::linear_rgb(sun.x, sun.y, sun.z), directional_light_exponent: 18.0, falloff: FogFalloff::ExponentialSquared { density: e.fog_density } });
     } else {
         c.remove::<DistanceFog>();
+    }
+}
+
+fn grade(world: &mut World, e: &Env) {
+    let neutral = e.contrast == 1.0 && e.saturation == 1.0 && e.lift == Vec3::ZERO && e.gain == Vec3::ONE && e.grain == 0.0;
+    let u = vec![("gain".into(), e.gain.extend(0.0), 4), ("lift".into(), e.lift.extend(0.0), 4), ("tone".into(), vec4(e.contrast, e.saturation, e.grain, 0.0), 4)];
+    let mut fx = world.resource_mut::<crate::post::Effects>();
+    if neutral {
+        fx.list.retain(|x| x.name != "grade");
+    } else if let Some(g) = fx.list.iter_mut().find(|x| x.name == "grade") {
+        g.uniforms = u;
+    } else if let Err(m) = crate::post::set(world, "grade", false, 1000.0, crate::post::GRADE, "", u, vec![]) {
+        error!("grade: {m}");
     }
 }
 
