@@ -839,6 +839,9 @@ local function tick(dt)
 	sweep(scripts)
 	for _, u in table.clone(updates) do if not u.dead and not guard("onUpdate", u.f, dt) then u.dead = true end end
 	sweep(updates)
+	-- The engine removes some things by itself: spent trails, light flashes, parts of a replaced model.
+	-- Let go of them here, stopping any scripts they carried.
+	if frame % 30 == 0 then for id, e in table.clone(byId) do if e ~= cam and not E.alive(id) then pcall(Entity.destroy, e) byId[id] = nil end end end
 	for _, c in E.uiClicks() do world.emit("ui", c[1], c[2]) end
 	if cam.rig and not guard("camera rig", cam.rig, cam, dt) then cam.rig = nil end
 	local s = cam._shake

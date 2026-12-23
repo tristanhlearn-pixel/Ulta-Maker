@@ -363,13 +363,14 @@ impl Animator {
     }
 
     fn evaluate(&mut self, dt: f32) -> Vec<Transform> {
-        let dt = dt * self.speed;
+        // Playing backwards or paused changes the clips only; fades always run forward.
+        let (real, dt) = (dt, dt * self.speed);
         let sk = self.skel.clone();
         let mut pose = sk.rest.clone();
         for l in &mut self.layers {
-            l.weight = approach(l.weight, l.target, l.fade * dt);
+            l.weight = approach(l.weight, l.target, l.fade * real);
             for a in &mut l.actives {
-                a.weight = approach(a.weight, a.target, a.fade * dt);
+                a.weight = approach(a.weight, a.target, a.fade * real);
                 let (t0, step) = (a.time, dt * a.speed);
                 a.time += step;
                 let mut wrapped = false;
@@ -378,6 +379,13 @@ impl Animator {
                 } else if a.time >= a.clip.len {
                     a.time = a.clip.len;
                     if !a.done && a.target > 0.0 { a.done = true; self.events.push(format!("end:{}", a.clip.name)); }
+                } else if a.time < 0.0 {
+                    a.time = 0.0;
+                }
+                if a.weight > 0.3 && step < 0.0 {
+                    for (t, e) in &a.clip.events {
+                        if (*t < t0 && *t >= a.time) || (wrapped && (*t < t0 || *t >= a.time)) { self.events.push(e.clone()); }
+                    }
                 }
                 if a.weight > 0.3 && step > 0.0 {
                     for (t, e) in &a.clip.events {

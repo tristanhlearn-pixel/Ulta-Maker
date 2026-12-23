@@ -4,13 +4,15 @@ function G.boom(pos, radius, dmg)
 	world.fx("explosion", { pos = pos, scale = radius / 3.2 }) world.sound("explosion", { pos = pos, volume = 0.9, vary = 0.12 }) world.explode(pos, radius, 9) world.camera.shake(clamp(radius / 8, 0.2, 0.7))
 	for _, e in world.near(pos, radius, "foe") do e:send("hurt", dmg * remap(e.pos:dist(pos), 0, radius, 1, 0.35), (e.pos - pos):flat():unit() * 6) end
 end
--- o: { team, dmg, speed, color, pierce, arc, width, ignore }
+-- o: { team, dmg, speed, color, pierce, arc, width, ignore, base }. `base` is where the shooter's body is:
+-- the first sweep starts there, so an enemy pressed against the muzzle is still hit.
 function G.shoot(from, dir, o)
 	local b = world.spawn({ name = "round", pos = from }) world.trail(b, { width = o.width or 0.09, endWidth = 0.01, life = o.life or 0.085, color = o.color, material = "bolt" })
 	local left, gone, struck = o.pierce or 0, 0, {}
 	b.fly = world.onUpdate(function(dt)
-		if not b.alive then return false end local step = (o.speed or 62) * dt local p = b.pos local mask = nil
-		local h = world.ray(p, dir, step, { ignore = o.ignore, radius = o.fat or 0.12 })
+		if not b.alive then return false end local step = (o.speed or 62) * dt local p = b.pos
+		local h if o.base then local q = vec3(o.base.x, from.y, o.base.z) h = world.ray(q, dir, (from - q):length() + 0.1, { ignore = o.ignore, radius = o.fat or 0.12 }) o.base = nil end
+		h = h or world.ray(p, dir, step, { ignore = o.ignore, radius = o.fat or 0.12 })
 		if h then
 			local e = h.entity
 			if e and e.alive and (if o.team == "hero" then e:has("foe") else e:has("player")) then

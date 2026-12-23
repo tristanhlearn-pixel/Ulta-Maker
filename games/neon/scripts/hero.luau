@@ -25,7 +25,7 @@ return {
 		self.cool -= dt
 		if input.down("fire") and self.cool <= 0 then
 			self.cool = 1 / self.rate self.kick = 1 local from = self.gun:toWorld(vec3(0, 0.01, -0.42)) local aim = if at then (vec3(at.x, from.y, at.z) - from):unit() else e.forward if at and (at - e.pos):flat():length() < 1.2 then aim = e.forward end
-			for i = 1, self.shots do local off = (i - (self.shots + 1) / 2) * 5 + self.r:range(-1.6, 1.6) G.shoot(from, quat(vec3(0, off, 0)) * aim, { team = "hero", dmg = self.damage, pierce = self.pierce, arc = self.arc, color = "#7fe9ff", ignore = e, speed = 68 }) end
+			for i = 1, self.shots do local off = (i - (self.shots + 1) / 2) * 5 + self.r:range(-1.6, 1.6) G.shoot(from, quat(vec3(0, off, 0)) * aim, { team = "hero", dmg = self.damage, pierce = self.pierce, arc = self.arc, color = "#7fe9ff", ignore = e, speed = 68, base = e.pos }) end
 			world.fx("muzzle_blue", { pos = from, dir = aim }) world.sound("smg", { volume = 0.5, vary = 0.08 }) world.camera.shake(0.035)
 		end
 		if input.pressed("nade") and self.nades > 0 and at then self.nades -= 1 local from = e.pos + vec3(0, 1.5, 0) local to = e.pos + (at - e.pos):flat():unit() * math.min((at - e.pos):flat():length(), 15) local n = world.spawn({ name = "charge", model = geo.sphere(0.11):mat("#ffb02e glow=5"), pos = from, light = { color = "#ffb02e", intensity = 1.5, range = 5 } }) local t = { k = 0 } world.sound("dash", { pitch = 1.4 }) world.onUpdate(function() if not n.alive then return false end n.pos = from:lerp(to, t.k) + vec3(0, math.sin(t.k * math.pi) * 2.6, 0) end) world.tween(t, { k = 1 }, 0.55, "linear", function() if n.alive then n:destroy() G.boom(to + vec3(0, 0.4, 0), self.blast, 160) end end) end

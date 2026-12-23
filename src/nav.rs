@@ -44,10 +44,15 @@ impl Grid {
                 let (px, pz) = (s.min.x + (x as f32 + 0.5) * s.cell, s.min.z + (z as f32 + 0.5) * s.cell);
                 let mut list = Vec::new();
                 let mut y = s.max.y;
+                let mut above = f32::INFINITY;
                 while list.len() < 6 && y > s.min.y {
                     let Some(h) = q.cast_ray(vec3(px, y, pz), Dir3::NEG_Y, y - s.min.y, false, f) else { break };
                     let fy = y - h.distance;
-                    if h.normal.y > cos && q.shape_intersections(&body, vec3(px, fy + lift, pz), Quat::IDENTITY, f).is_empty() { list.push(fy); }
+                    // Nobody stands where another surface is closer overhead than they are tall, such
+                    // as on the ground underneath a kerb.
+                    let headroom = above - fy >= s.height;
+                    above = fy;
+                    if headroom && h.normal.y > cos && q.shape_intersections(&body, vec3(px, fy + lift, pz), Quat::IDENTITY, f).is_empty() { list.push(fy); }
                     y = fy - 0.15;
                 }
                 list.reverse();
@@ -148,10 +153,11 @@ impl Grid {
     }
 
     pub fn path(&self, a: Vec3, b: Vec3) -> Option<Vec<Vec3>> {
-        let e = self.nearest(b, 4.0)?;
-        // Someone pressed against a wall may be closest to the other side of it.
-        let s = self.nearest_in(a, 1.5, Some(self.area_of(e))).or_else(|| self.nearest(a, 4.0))?;
-        if self.area_of(s) != self.area_of(e) { return None; }
+        let (mut s, mut e) = (self.nearest(a, 4.0)?, self.nearest(b, 4.0)?);
+        if self.area_of(s) != self.area_of(e) {
+            // Someone pressed against a wall may be closest to a spot on the other side of it.
+            if let Some(k) = self.nearest_in(b, 1.5, Some(self.area_of(s))) { e = k } else { s = self.nearest_in(a, 1.5, Some(self.area_of(e)))? }
+        }
         let goal = self.pos(e);
         #[derive(PartialEq)]
         struct Open(f32, (usize, u8));
