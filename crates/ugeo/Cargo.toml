@@ -1,0 +1,13 @@
+[package]
+name = "ugeo"
+version = "0.1.0"
+edition = "2024"
+description = "Ultra Maker's modelling kernel: polygon modelling, SDF sculpting, CSG, LODs, fracture, auto-skinning."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+glam = "0.33"
+rayon = "1"
+meshopt = "0.7"
+earcut = "0.4"

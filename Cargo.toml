@@ -1,0 +1,57 @@
+[workspace]
+members = ["crates/ugeo"]
+
+[package]
+name = "ultra-maker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+description = "Agent-native 3D game engine: build models, textures, shaders, animation, VFX and whole games by command."
+license = "MIT OR Apache-2.0"
+publish = false
+default-run = "ultra"
+
+[[bin]]
+name = "ultra"
+path = "src/main.rs"
+
+[dependencies]
+ugeo = { path = "crates/ugeo" }
+bevy = { version = "0.20.1", default-features = false, features = [
+  "3d", "ui", "audio", "wav", "mp3", "jpeg", "hdr", "exr", "webp", "bluenoise_texture",
+  "dfg_lut", "pbr_clustered_decals", "pbr_transmission_textures", "pbr_specular_textures",
+  "area_light_luts", "pbr_anisotropy_texture", "pbr_multi_layer_material_textures", "pbr_light_textures",
+  "experimental_pbr_pcss", "meshlet", "meshlet_processor", "bevy_solari", "system_font_discovery",
+] }
+avian3d = { version = "0.8", features = ["serialize"] }
+bevy_egui = "0.43"
+mlua = { version = "0.12", features = ["luau-jit", "vendored", "serialize"] }
+meshopt = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+anyhow = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+fastrand = "2"
+notify = "8"
+rayon = "1"
+crossbeam-channel = "0.5"
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = { version = "30", default-features = false, features = ["wgsl"] }
+gltf = { version = "1.4", features = ["names", "extras", "utils", "KHR_materials_emissive_strength"] }
+kira = "0.12"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

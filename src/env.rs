@@ -1,0 +1,303 @@
+//! Everything that surrounds the scene: sky, sun, fog, exposure and the camera's image pipeline.
+use crate::gpu::{self, Bind};
+use crate::tex::{NOISE, swizzle};
+use bevy::anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, fxaa::Fxaa, smaa::Smaa, taa::TemporalAntiAliasing};
+use bevy::camera::{Exposure, Hdr};
+use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, FogVolume, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox, SunDisk, VolumetricFog, VolumetricLight, atmosphere::ScatteringMedium};
+use bevy::pbr::{AtmosphereSettings, ContactShadows, DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceReflections};
+use bevy::post_process::{auto_exposure::AutoExposure, bloom::Bloom, dof::{DepthOfField, DepthOfFieldMode}, effect_stack::{ChromaticAberration, LensDistortion, Vignette}, motion_blur::MotionBlur};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
+use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+
+/// Neutral exposure. Everything in scripts is relative to it: sun intensity 1 is clear daylight and
+/// emissive 1 is display white.
+pub const EV: f32 = 14.0;
+pub const SUN_LUX: f32 = 130_000.0;
+/// Luminance that reads as 1.0 at neutral exposure.
+pub fn white() -> f32 {
+    1.2 * 2f32.powf(EV)
+}
+/// Bevy's lumens for a light that matches a full sun at one metre.
+pub const LIGHT_LUMENS: f32 = SUN_LUX * 4.0 * std::f32::consts::PI;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SkyKind {
+    /// Physically based scattering; the sky follows the sun automatically.
+    Atmosphere,
+    /// Gradient, clouds and stars, or custom WGSL, baked to a cubemap.
+    Painted,
+    Color(Vec3),
+}
+
+#[derive(Clone, Debug)]
+pub struct Env {
+    pub sky: SkyKind,
+    pub top: Vec3,
+    pub horizon: Vec3,
+    pub ground: Vec3,
+    pub sky_code: String,
+    pub sky_functions: String,
+    pub sky_uniforms: Vec<(String, Vec4, u8)>,
+    pub sky_size: u32,
+    pub cloud_cover: f32,
+    pub cloud_scale: f32,
+    pub cloud_offset: Vec2,
+    pub cloud_color: Vec3,
+    pub stars: f32,
+    pub sun_elevation: f32,
+    pub sun_azimuth: f32,
+    pub sun_color: Vec3,
+    pub sun_intensity: f32,
+    pub sun_shadows: bool,
+    pub sun_soft: f32,
+    pub shadow_distance: f32,
+    pub shadow_cascades: u32,
+    pub shadow_size: u32,
+    pub ambient: f32,
+    pub ambient_color: Vec3,
+    pub ambient_flat: f32,
+    pub fog_density: f32,
+    pub fog_color: Option<Vec3>,
+    pub fog_sun: f32,
+    pub volumetric: f32,
+    pub volumetric_steps: u32,
+    pub exposure: f32,
+    pub auto_exposure: Option<(f32, f32, f32)>,
+    pub tonemap: Tonemapping,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub temperature: f32,
+    pub tint: f32,
+    pub shadows_gain: Vec4,
+    pub highlights_gain: Vec4,
+    pub bloom: f32,
+    pub bloom_threshold: f32,
+    pub ao: f32,
+    pub ao_radius: f32,
+    pub ssr: bool,
+    pub contact_shadows: bool,
+    pub dof: Option<(f32, f32)>,
+    pub motion_blur: f32,
+    pub vignette: f32,
+    pub chroma: f32,
+    pub distortion: f32,
+    pub sharpen: f32,
+    pub aa: Aa,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aa {
+    None,
+    Fxaa,
+    Smaa,
+    Taa,
+    Msaa,
+}
+
+impl Default for Env {
+    fn default() -> Self {
+        Env {
+            sky: SkyKind::Painted, top: vec3(0.10, 0.27, 0.62), horizon: vec3(0.55, 0.70, 0.86), ground: vec3(0.16, 0.15, 0.14), sky_code: String::new(), sky_functions: String::new(), sky_uniforms: vec![], sky_size: 512,
+            cloud_cover: 0.0, cloud_scale: 1.0, cloud_offset: Vec2::ZERO, cloud_color: Vec3::ONE, stars: 0.0,
+            sun_elevation: 45.0, sun_azimuth: 35.0, sun_color: vec3(1.0, 0.95, 0.87), sun_intensity: 1.0, sun_shadows: true, sun_soft: 0.0, shadow_distance: 150.0, shadow_cascades: 4, shadow_size: 2048,
+            ambient: 1.0, ambient_color: Vec3::ONE, ambient_flat: 0.0, fog_density: 0.0, fog_color: None, fog_sun: 0.6, volumetric: 0.0, volumetric_steps: 48, exposure: 0.0, auto_exposure: None,
+            tonemap: Tonemapping::AgX, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, shadows_gain: Vec4::ONE, highlights_gain: Vec4::ONE,
+            bloom: 0.12, bloom_threshold: 0.0, ao: 1.0, ao_radius: 0.6, ssr: false, contact_shadows: true, dof: None, motion_blur: 0.0, vignette: 0.0, chroma: 0.0, distortion: 0.0, sharpen: 0.0, aa: Aa::Taa,
+        }
+    }
+}
+
+impl Env {
+    /// Unit vector from the ground toward the sun.
+    pub fn sun_dir(&self) -> Vec3 {
+        let (e, a) = (self.sun_elevation.to_radians(), self.sun_azimuth.to_radians());
+        vec3(e.cos() * a.sin(), e.sin(), -e.cos() * a.cos())
+    }
+}
+
+/// The active environment. Set `dirty` after editing it.
+#[derive(Resource, Default)]
+pub struct EnvState {
+    pub env: Env,
+    pub dirty: bool,
+    /// Skips effects that need many frames to settle, for quick looks on software renderers.
+    pub fast: bool,
+    sky_key: u64,
+}
+
+#[derive(Component)]
+pub struct Sun;
+#[derive(Component)]
+struct SkyPart;
+/// The camera the game is seen through.
+#[derive(Component)]
+pub struct MainCamera;
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<EnvState>().insert_resource(GlobalAmbientLight::NONE).insert_resource(ClearColor(Color::BLACK)).add_systems(PostUpdate, apply.before(bevy::transform::TransformSystems::Propagate));
+}
+
+pub fn bake_sky(world: &mut World, e: &Env, n: u32) -> Result<Handle<Image>, String> {
+    let user: String = e.sky_uniforms.iter().enumerate().map(|(i, (n, _, c))| format!("    let {n} = K.user[{i}]{};\n", swizzle(*c))).collect();
+    let src = include_str!("shaders/sky.wgsl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &e.sky_functions).replace("//@UNIFORMS", &user).replace("//@CODE", &e.sky_code);
+    let mut k: Vec<[f32; 4]> = vec![
+        e.sun_dir().extend(0.0).to_array(),
+        (e.sun_color * e.sun_intensity).extend(1.0).to_array(),
+        e.top.extend(1.0).to_array(),
+        e.horizon.extend(1.0).to_array(),
+        e.ground.extend(1.0).to_array(),
+        [e.cloud_cover, e.cloud_scale, e.cloud_offset.x, e.cloud_offset.y],
+        e.cloud_color.extend(1.0).to_array(),
+        [e.stars, if e.sun_intensity > 0.0 { 1.0 } else { 0.0 }, 1.0, n as f32],
+    ];
+    k.extend((0..16).map(|i| e.sky_uniforms.get(i).map_or([0.0; 4], |u| u.1.to_array())));
+    let mut out = gpu::run(world, &src, &[Bind::Uniform(bytemuck::cast_slice(&k)), Bind::Out((n * n * 6 * 8) as u64)], [n.div_ceil(8), n.div_ceil(8), 6])?;
+    let mut im = Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 6 }, TextureDimension::D2, out.remove(0), TextureFormat::Rgba16Float, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+    im.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
+    im.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
+    Ok(world.resource_mut::<Assets<Image>>().add(im))
+}
+
+/// Pushes the environment onto the sun, sky and camera.
+fn apply(world: &mut World) {
+    let new_cam = world.query_filtered::<Entity, Added<MainCamera>>().iter(world).next().is_some();
+    if !world.resource::<EnvState>().dirty && !new_cam {
+        return;
+    }
+    let (e, fast) = {
+        let mut s = world.resource_mut::<EnvState>();
+        s.dirty = false;
+        (s.env.clone(), s.fast)
+    };
+    let Ok(cam) = world.query_filtered::<Entity, With<MainCamera>>().single(world) else { return };
+    let sun = match world.query_filtered::<Entity, With<Sun>>().iter(world).next() {
+        Some(s) => s,
+        None => world.spawn((Sun, Name::new("Sun"), Transform::default(), Visibility::default())).id(),
+    };
+    let dir = e.sun_dir();
+    let up = if dir.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+    let mut s = world.entity_mut(sun);
+    s.insert((
+        DirectionalLight {
+            color: Color::linear_rgb(e.sun_color.x, e.sun_color.y, e.sun_color.z),
+            illuminance: SUN_LUX * e.sun_intensity * if e.sky == SkyKind::Atmosphere { 1.0 } else { smooth(-0.05, 0.05, dir.y) },
+            shadow_maps_enabled: e.sun_shadows,
+            contact_shadows_enabled: e.contact_shadows && !fast,
+            soft_shadow_size: (e.sun_soft > 0.0).then_some(e.sun_soft),
+            ..default()
+        },
+        Transform::from_translation(dir * 100.0).looking_at(Vec3::ZERO, up),
+        CascadeShadowConfigBuilder { num_cascades: e.shadow_cascades.clamp(1, 4) as usize, minimum_distance: 0.1, maximum_distance: e.shadow_distance, first_cascade_far_bound: (e.shadow_distance * 0.06).clamp(2.0, 30.0), overlap_proportion: 0.2 }.build(),
+        SunDisk::EARTH,
+    ));
+    if e.volumetric > 0.0 { s.insert(VolumetricLight); } else { s.remove::<VolumetricLight>(); }
+    world.insert_resource(bevy::light::DirectionalLightShadowMap { size: e.shadow_size.clamp(256, 8192).next_power_of_two() as usize });
+
+    // Sky
+    let key = gpu::hash(format!("{:?}", (&e.sky, e.top, e.horizon, e.ground, &e.sky_code, &e.sky_functions, &e.sky_uniforms, e.sky_size, (e.cloud_cover, e.cloud_scale, e.cloud_offset, e.cloud_color, e.stars), dir, e.sun_color, e.sun_intensity)));
+    let changed = world.resource::<EnvState>().sky_key != key || new_cam;
+    world.resource_mut::<EnvState>().sky_key = key;
+    if changed {
+        let old: Vec<Entity> = world.query_filtered::<Entity, With<SkyPart>>().iter(world).collect();
+        old.into_iter().for_each(|x| { world.despawn(x); });
+        let mut c = world.entity_mut(cam);
+        c.remove::<(Skybox, GeneratedEnvironmentMapLight, EnvironmentMapLight, AtmosphereSettings, AtmosphereEnvironmentMapLight)>();
+        c.insert(Camera { clear_color: ClearColorConfig::Default, ..c.get::<Camera>().cloned().unwrap_or_default() });
+        match &e.sky {
+            SkyKind::Atmosphere => {
+                let medium = world.resource_mut::<Assets<ScatteringMedium>>().add(ScatteringMedium::earth(256, 256));
+                world.spawn((SkyPart, Atmosphere::earth(medium)));
+                world.entity_mut(cam).insert((AtmosphereSettings::default(), AtmosphereEnvironmentMapLight { intensity: e.ambient, ..default() }));
+            }
+            SkyKind::Painted => match bake_sky(world, &e, e.sky_size.clamp(16, 2048).next_power_of_two()) {
+                Ok(h) => { world.entity_mut(cam).insert((Skybox { image: Some(h.clone()), brightness: white(), ..default() }, GeneratedEnvironmentMapLight { environment_map: h, intensity: white() * e.ambient, ..default() })); }
+                Err(m) => error!("sky code: {m}"),
+            },
+            SkyKind::Color(c) => {
+                let flat = Env { top: *c, horizon: *c, ground: *c, sun_intensity: 0.0, cloud_cover: 0.0, stars: 0.0, sky_code: String::new(), ..e.clone() };
+                if let Ok(h) = bake_sky(world, &flat, 16) {
+                    world.entity_mut(cam).insert(GeneratedEnvironmentMapLight { environment_map: h, intensity: white() * e.ambient, ..default() });
+                }
+                let mut q = world.entity_mut(cam);
+                let mut camera = q.get_mut::<Camera>().unwrap();
+                camera.clear_color = ClearColorConfig::Custom(Color::linear_rgb(c.x, c.y, c.z));
+            }
+        }
+    } else {
+        let mut c = world.entity_mut(cam);
+        if let Some(mut g) = c.get_mut::<GeneratedEnvironmentMapLight>() { g.intensity = white() * e.ambient; }
+        if let Some(mut g) = c.get_mut::<AtmosphereEnvironmentMapLight>() { g.intensity = e.ambient; }
+    }
+    world.insert_resource(GlobalAmbientLight { color: Color::linear_rgb(e.ambient_color.x, e.ambient_color.y, e.ambient_color.z), brightness: e.ambient_flat * white(), affects_lightmapped_meshes: true });
+
+    // Volumetric fog fills a box that follows the camera.
+    let vols: Vec<Entity> = world.query_filtered::<Entity, With<FogVolume>>().iter(world).collect();
+    vols.into_iter().for_each(|x| { world.despawn(x); });
+    if e.volumetric > 0.0 {
+        let c = e.fog_color.unwrap_or(e.horizon);
+        world.spawn((FogVolume { fog_color: Color::linear_rgb(c.x, c.y, c.z), density_factor: e.volumetric, scattering: 0.3, absorption: 0.05, ..default() }, Transform::from_scale(Vec3::splat(e.shadow_distance.min(200.0))), FollowCamera));
+    }
+
+    let mut c = world.entity_mut(cam);
+    c.insert((
+        Hdr,
+        Exposure { ev100: EV - e.exposure },
+        e.tonemap,
+        DebandDither::Enabled,
+        ShadowFilteringMethod::Gaussian,
+        ColorGrading {
+            global: ColorGradingGlobal { temperature: e.temperature, tint: e.tint, post_saturation: e.saturation, ..default() },
+            shadows: ColorGradingSection { contrast: e.contrast, gain: e.shadows_gain.x, ..default() },
+            midtones: ColorGradingSection { contrast: e.contrast, ..default() },
+            highlights: ColorGradingSection { contrast: e.contrast, gain: e.highlights_gain.x, ..default() },
+        },
+        DepthPrepass,
+        NormalPrepass,
+    ));
+    macro_rules! toggle {
+        ($on:expr, $c:expr, $t:ty) => { if $on { c.insert($c); } else { c.remove::<$t>(); } };
+    }
+    toggle!(e.bloom > 0.0, Bloom { intensity: e.bloom, prefilter: bevy::post_process::bloom::BloomPrefilter { threshold: e.bloom_threshold, threshold_softness: 0.4 }, ..Bloom::NATURAL }, Bloom);
+    let ao = e.ao > 0.0 && e.aa != Aa::Msaa;
+    toggle!(ao, ScreenSpaceAmbientOcclusion { quality_level: if fast { ScreenSpaceAmbientOcclusionQualityLevel::Medium } else { ScreenSpaceAmbientOcclusionQualityLevel::High }, radius: e.ao_radius, ..default() }, ScreenSpaceAmbientOcclusion);
+    toggle!(e.contact_shadows && !fast, ContactShadows::default(), ContactShadows);
+    toggle!(e.ssr, ScreenSpaceReflections::default(), ScreenSpaceReflections);
+    toggle!(e.auto_exposure.is_some(), { let (lo, hi, s) = e.auto_exposure.unwrap(); AutoExposure { range: lo..=hi, speed_brighten: s, speed_darken: s, ..default() } }, AutoExposure);
+    toggle!(e.dof.is_some(), { let (d, f) = e.dof.unwrap(); DepthOfField { mode: DepthOfFieldMode::Bokeh, focal_distance: d, aperture_f_stops: f, max_circle_of_confusion_diameter: 48.0, ..default() } }, DepthOfField);
+    toggle!(e.motion_blur > 0.0, MotionBlur { shutter_angle: e.motion_blur, samples: 4 }, MotionBlur);
+    toggle!(e.vignette > 0.0, Vignette { intensity: e.vignette, ..default() }, Vignette);
+    toggle!(e.chroma > 0.0, ChromaticAberration { intensity: e.chroma * 0.02, ..default() }, ChromaticAberration);
+    toggle!(e.distortion != 0.0, LensDistortion { intensity: e.distortion, ..default() }, LensDistortion);
+    toggle!(e.sharpen > 0.0, ContrastAdaptiveSharpening { enabled: true, sharpening_strength: e.sharpen, denoise: false }, ContrastAdaptiveSharpening);
+    toggle!(e.volumetric > 0.0, VolumetricFog { ambient_intensity: 0.2, step_count: e.volumetric_steps, jitter: 0.5, ..default() }, VolumetricFog);
+    let aa = if fast && e.aa == Aa::Taa { Aa::Smaa } else { e.aa };
+    toggle!(aa == Aa::Taa, TemporalAntiAliasing::default(), TemporalAntiAliasing);
+    toggle!(aa == Aa::Smaa, Smaa::default(), Smaa);
+    toggle!(aa == Aa::Fxaa, Fxaa::default(), Fxaa);
+    c.insert(if aa == Aa::Msaa { Msaa::Sample4 } else { Msaa::Off });
+    if aa == Aa::Taa || e.motion_blur > 0.0 { c.insert(MotionVectorPrepass); } else { c.remove::<MotionVectorPrepass>(); }
+    if e.fog_density > 0.0 {
+        let f = e.fog_color.unwrap_or(e.horizon);
+        let sun = e.sun_color * e.fog_sun * e.sun_intensity;
+        c.insert(DistanceFog { color: Color::linear_rgb(f.x, f.y, f.z), directional_light_color: Color::linear_rgb(sun.x, sun.y, sun.z), directional_light_exponent: 18.0, falloff: FogFalloff::ExponentialSquared { density: e.fog_density } });
+    } else {
+        c.remove::<DistanceFog>();
+    }
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Keeps an object centred on the camera.
+#[derive(Component)]
+pub struct FollowCamera;
+pub fn follow_camera(cam: Query<&Transform, (With<MainCamera>, Without<FollowCamera>)>, mut q: Query<&mut Transform, With<FollowCamera>>) {
+    if let Ok(c) = cam.single() {
+        q.iter_mut().for_each(|mut t| t.translation = c.translation);
+    }
+}

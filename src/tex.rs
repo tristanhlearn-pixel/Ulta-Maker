@@ -1,0 +1,196 @@
+//! Procedural texture sets, evaluated on the GPU from WGSL and turned into mipmapped PBR maps.
+use crate::gpu::{self, Bind};
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use rayon::prelude::*;
+
+pub const NOISE: &str = include_str!("shaders/noise.wgsl");
+
+#[derive(Clone, Debug)]
+pub struct TexSpec {
+    pub size: UVec2,
+    pub code: String,
+    pub functions: String,
+    /// `(name, value, components)`.
+    pub uniforms: Vec<(String, Vec4, u8)>,
+    /// Relief depth divided by the texture's real-world width; sets how strong the normals are.
+    pub relief: f32,
+    pub clamp: bool,
+    /// Images readable in the code as `name(uv)`.
+    pub inputs: Vec<(String, RawImage)>,
+}
+
+/// CPU pixels, linear RGBA.
+#[derive(Clone, Debug)]
+pub struct RawImage {
+    pub size: UVec2,
+    pub data: std::sync::Arc<Vec<[f32; 4]>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TexSet {
+    pub albedo: Option<Handle<Image>>,
+    pub normal: Option<Handle<Image>>,
+    pub orm: Option<Handle<Image>>,
+    pub emissive: Option<Handle<Image>>,
+    pub size: UVec2,
+    pub has_alpha: bool,
+}
+
+fn uniform_lines(u: &[(String, Vec4, u8)]) -> String {
+    u.iter().enumerate().map(|(i, (n, _, c))| format!("    let {n} = G.user[{i}]{};\n", swizzle(*c))).collect()
+}
+
+pub fn swizzle(c: u8) -> &'static str {
+    match c {
+        1 => ".x",
+        2 => ".xy",
+        3 => ".xyz",
+        _ => "",
+    }
+}
+
+pub fn source(spec: &TexSpec) -> String {
+    let mut inputs = String::new();
+    for (i, (n, _)) in spec.inputs.iter().enumerate() {
+        let b = i + 2;
+        inputs += &format!(
+            "@group(0) @binding({b}) var<storage, read> in_{i}: array<vec4<f32>>;\nfn {n}_px(p: vec2<i32>) -> vec4<f32> {{ let s = vec2<i32>(G.inputs[{i}].xy); let q = p - s * vec2<i32>(floor(vec2<f32>(p) / vec2<f32>(s))); return in_{i}[q.x + q.y * s.x]; }}\nfn {n}(uv: vec2<f32>) -> vec4<f32> {{ let p = uv * vec2<f32>(G.inputs[{i}].xy) - 0.5; let i = vec2<i32>(floor(p)); let f = fract(p); return mix(mix({n}_px(i), {n}_px(i + vec2<i32>(1, 0)), f.x), mix({n}_px(i + vec2<i32>(0, 1)), {n}_px(i + vec2<i32>(1, 1)), f.x), f.y); }}\n"
+        );
+    }
+    format!(
+        "struct Globals {{ size: vec4<u32>, inputs: array<vec4<u32>, 4>, user: array<vec4<f32>, 16> }};
+@group(0) @binding(0) var<uniform> G: Globals;
+@group(0) @binding(1) var<storage, read_write> out: array<vec4<u32>>;
+{NOISE}
+{inputs}
+struct Tex {{ albedo: vec3<f32>, alpha: f32, emissive: vec3<f32>, height: f32, rough: f32, metal: f32, ao: f32 }};
+{}
+fn texture(uv: vec2<f32>, px: vec2<f32>) -> Tex {{
+    var s: Tex;
+    s.albedo = vec3<f32>(0.5); s.alpha = 1.0; s.height = 0.5; s.rough = 0.8; s.metal = 0.0; s.ao = 1.0;
+{}    {{
+// ---- texture code ----
+{}
+// ---- end ----
+    }}
+    return s;
+}}
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {{ let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)); return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308)); }}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let p = vec2<u32>(id.x, id.y + G.size.z);
+    if p.x >= G.size.x || id.y >= G.size.w {{ return; }}
+    let px = vec2<f32>(p) + 0.5;
+    let s = texture(px / vec2<f32>(G.size.xy), px);
+    out[id.x + id.y * G.size.x] = vec4<u32>(pack4x8unorm(vec4<f32>(to_srgb(s.albedo), s.alpha)), pack4x8unorm(vec4<f32>(s.ao, s.rough, s.metal, 1.0)), pack4x8unorm(vec4<f32>(to_srgb(s.emissive), 1.0)), bitcast<u32>(s.height));
+}}
+",
+        spec.functions,
+        uniform_lines(&spec.uniforms),
+        spec.code
+    )
+}
+
+pub fn bake(world: &mut World, spec: &TexSpec) -> Result<TexSet, String> {
+    let (w, h) = (spec.size.x.clamp(1, 8192), spec.size.y.clamp(1, 8192));
+    let src = source(spec);
+    let mut px: Vec<[u32; 4]> = Vec::with_capacity((w * h) as usize);
+    // Strips keep large bakes within binding limits and avoid long GPU stalls.
+    let rows = (4_194_304 / w).clamp(8, h.max(8));
+    let mut y = 0;
+    while y < h {
+        let n = rows.min(h - y);
+        let mut g = vec![0u32; 4 + 16 + 64];
+        g[..4].copy_from_slice(&[w, h, y, n]);
+        for (i, (_, im)) in spec.inputs.iter().enumerate() {
+            g[4 + i * 4..6 + i * 4].copy_from_slice(&[im.size.x, im.size.y]);
+        }
+        for (i, (_, v, _)) in spec.uniforms.iter().enumerate() {
+            g[20 + i * 4..24 + i * 4].copy_from_slice(&v.to_array().map(f32::to_bits));
+        }
+        let mut binds = vec![Bind::Uniform(bytemuck::cast_slice(&g)), Bind::Out((w * n * 16) as u64)];
+        for (_, im) in &spec.inputs {
+            binds.push(Bind::Storage(bytemuck::cast_slice(&im.data)));
+        }
+        let r = gpu::run(world, &src, &binds, [w.div_ceil(8), n.div_ceil(8), 1])?;
+        px.extend_from_slice(bytemuck::cast_slice(&r[0]));
+        y += n;
+    }
+    let height: Vec<f32> = px.par_iter().map(|p| f32::from_bits(p[3])).collect();
+    if let Some(i) = height.iter().position(|h| !h.is_finite()) {
+        return Err(format!("the texture code produced a non-finite height at uv ({:.3}, {:.3})", (i as u32 % w) as f32 / w as f32, (i as u32 / w) as f32 / h as f32));
+    }
+    let flat = height.par_iter().all(|x| (*x - height[0]).abs() < 1e-5);
+    let col = |i: usize| -> Vec<[u8; 4]> { px.par_iter().map(|p| p[i].to_le_bytes()).collect() };
+    let albedo = col(0);
+    let has_alpha = albedo.par_iter().any(|p| p[3] < 250);
+    let emissive = col(2);
+    let glows = emissive.par_iter().any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0);
+    let normal = (!flat).then(|| normals(&height, w, h, spec.relief, spec.clamp));
+    let mut images = world.resource_mut::<Assets<Image>>();
+    let mut add = |d: Vec<[u8; 4]>, srgb: bool| Some(images.add(image(d, w, h, srgb, spec.clamp)));
+    Ok(TexSet { albedo: add(albedo, true), normal: normal.and_then(|n| add(n, false)), orm: add(col(1), false), emissive: if glows { add(emissive, true) } else { None }, size: uvec2(w, h), has_alpha })
+}
+
+/// Tangent-space normals from height, with the height kept in alpha.
+pub fn normals(height: &[f32], w: u32, h: u32, relief: f32, clamp: bool) -> Vec<[u8; 4]> {
+    let at = |x: i32, y: i32| {
+        let (x, y) = if clamp { (x.clamp(0, w as i32 - 1), y.clamp(0, h as i32 - 1)) } else { (x.rem_euclid(w as i32), y.rem_euclid(h as i32)) };
+        height[x as usize + y as usize * w as usize]
+    };
+    (0..height.len())
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = ((i as u32 % w) as i32, (i as u32 / w) as i32);
+            // Scharr weights: less directional bias than central differences.
+            let dx = (at(x + 1, y - 1) - at(x - 1, y - 1)) * 3.0 + (at(x + 1, y) - at(x - 1, y)) * 10.0 + (at(x + 1, y + 1) - at(x - 1, y + 1)) * 3.0;
+            let dy = (at(x - 1, y + 1) - at(x - 1, y - 1)) * 3.0 + (at(x, y + 1) - at(x, y - 1)) * 10.0 + (at(x + 1, y + 1) - at(x + 1, y - 1)) * 3.0;
+            let k = relief * w as f32 / 32.0;
+            let n = vec3(-dx * k, -dy * k, 1.0).normalize() * 0.5 + 0.5;
+            [n.x, n.y, n.z, at(x, y).clamp(0.0, 1.0)].map(|v| (v * 255.0 + 0.5) as u8)
+        })
+        .collect()
+}
+
+/// Builds a GPU image with a full mip chain, filtered in linear light.
+pub fn image(data: Vec<[u8; 4]>, w: u32, h: u32, srgb: bool, clamp: bool) -> Image {
+    let lut: Vec<f32> = (0..256).map(|i| { let x = i as f32 / 255.0; if !srgb { x } else if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } }).collect();
+    let enc = |x: f32| ((if !srgb { x } else if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8;
+    let mut all = Vec::with_capacity(data.len() * 6);
+    let (mut lvl, mut lw, mut lh, mut mips) = (data, w, h, 1);
+    loop {
+        all.extend_from_slice(bytemuck::cast_slice(&lvl));
+        if lw == 1 && lh == 1 {
+            break;
+        }
+        let (nw, nh) = ((lw / 2).max(1), (lh / 2).max(1));
+        lvl = (0..nw * nh)
+            .into_par_iter()
+            .map(|i| {
+                let (x, y) = (i % nw * 2, i / nw * 2);
+                let p = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| lvl[((x + a).min(lw - 1) + (y + b).min(lh - 1) * lw) as usize]);
+                let c = |k: usize| enc(p.iter().map(|q| lut[q[k] as usize]).sum::<f32>() * 0.25);
+                [c(0), c(1), c(2), (p.iter().map(|q| q[3] as u32).sum::<u32>() / 4) as u8]
+            })
+            .collect();
+        (lw, lh) = (nw, nh);
+        mips += 1;
+    }
+    let mut im = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm }, RenderAssetUsages::RENDER_WORLD);
+    im.texture_descriptor.mip_level_count = mips;
+    im.data = Some(all);
+    let mode = if clamp { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat };
+    im.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: mode, address_mode_v: mode, mag_filter: ImageFilterMode::Linear, min_filter: ImageFilterMode::Linear, mipmap_filter: ImageFilterMode::Linear, anisotropy_clamp: 8, ..Default::default() });
+    im
+}
+
+/// Reads a PNG or JPEG into linear floats.
+pub fn load_raw(path: &std::path::Path) -> Result<RawImage, String> {
+    let im = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?.to_rgba8();
+    let size = uvec2(im.width(), im.height());
+    let d = im.pixels().map(|p| { let c = Color::srgba_u8(p[0], p[1], p[2], p[3]).to_linear(); [c.red, c.green, c.blue, c.alpha] }).collect();
+    Ok(RawImage { size, data: std::sync::Arc::new(d) })
+}
