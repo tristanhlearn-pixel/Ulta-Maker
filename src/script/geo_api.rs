@@ -351,15 +351,21 @@ impl LuaUserData for G {
             Ok(ud)
         });
         for (n, op) in [("union", csg::Op::Union), ("subtract", csg::Op::Subtract), ("intersect", csg::Op::Intersect)] {
-            m.add_function(n, move |_, (ud, o): (Chain, LuaUserDataRef<G>)| {
+            // One mesh, or a list solved together.
+            m.add_function(n, move |lua, (ud, o): (Chain, LuaValue)| {
+                let tools: Vec<LuaUserDataRef<G>> = match &o {
+                    LuaValue::Table(t) => t.sequence_values().collect::<LuaResult<_>>()?,
+                    LuaValue::UserData(_) => vec![lua.unpack(o.clone())?],
+                    _ => return err(format!("{n} needs a mesh or a list of meshes")),
+                };
                 let r = {
                     let g = ud.borrow::<G>()?;
-                    for (which, x) in [("the first", &g.0), ("the second", &o.0)] {
+                    for (which, x) in std::iter::once(("the first".to_string(), &g.0)).chain(tools.iter().enumerate().map(|(i, t)| (if tools.len() == 1 { "the second".into() } else { format!("tool {}", i + 1) }, &t.0))) {
                         if x.open_edges() > 0 {
                             return err(format!("{n}: {which} mesh is not closed ({} open edges). Booleans need solid shapes; use solidify() on surfaces", x.open_edges()));
                         }
                     }
-                    csg::boolean(&g.0, &o.0, op)
+                    csg::boolean_many(&g.0, &tools.iter().map(|t| &t.0).collect::<Vec<_>>(), op)
                 };
                 ud.borrow_mut::<G>()?.0 = r;
                 Ok(ud)

@@ -1,4 +1,6 @@
-//! Exact booleans on closed meshes using BSP trees in double precision.
+//! Booleans on closed meshes. Proper solids go through a guaranteed-manifold algorithm, so any
+//! number of cuts stays watertight. Meshes that only look closed (shells touching along an edge,
+//! overlapping pieces) fall back to BSP trees in double precision.
 use crate::Geo;
 use glam::*;
 
@@ -214,6 +216,96 @@ pub enum Op {
     Intersect,
 }
 
+/// What each corner carries through a cut: uv, colour, mask and material index.
+type Corner = V9;
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct V9([f32; 9]);
+impl std::ops::Add for V9 {
+    type Output = V9;
+    fn add(self, o: V9) -> V9 {
+        V9(std::array::from_fn(|i| self.0[i] + o.0[i]))
+    }
+}
+impl std::ops::Mul<f64> for V9 {
+    type Output = V9;
+    fn mul(self, k: f64) -> V9 {
+        V9(self.0.map(|v| (v as f64 * k) as f32))
+    }
+}
+
+fn manifold(a: &Geo, b: &Geo, op: Op) -> Option<Geo> {
+    use boolmesh::prelude::{Manifold, OpType, compute_boolean};
+    let mut out = Geo { mats: a.mats.clone(), ..Default::default() };
+    let am: Vec<u16> = (0..a.mats.len() as u16).collect();
+    let bm: Vec<u16> = b.mats.iter().map(|m| out.material_slot(m)).collect();
+    let solid = |g: &Geo, mats: &[u16]| -> Option<Manifold<Corner>> {
+        let weld = g.weld_map(g.default_eps());
+        let pos: Vec<f64> = g.pos.iter().flat_map(|p| p.as_dvec3().to_array()).collect();
+        let (mut idx, mut val) = (Vec::with_capacity(g.idx.len()), Vec::with_capacity(g.idx.len()));
+        for (t, m) in g.idx.chunks_exact(3).zip(&g.tri_mat) {
+            let w = [weld[t[0] as usize], weld[t[1] as usize], weld[t[2] as usize]];
+            if w[0] == w[1] || w[1] == w[2] || w[2] == w[0] {
+                continue;
+            }
+            for k in 0..3 {
+                let i = t[k] as usize;
+                idx.push(w[k] as usize);
+                let (uv, c, q) = (g.uv.get(i).copied().unwrap_or_default(), g.col.get(i).copied().unwrap_or(Vec4::ONE), g.mask.get(i).copied().unwrap_or(vec2(1.0, 0.5)));
+                val.push(V9([uv.x, uv.y, c.x, c.y, c.z, c.w, q.x, q.y, mats[*m as usize] as f32]));
+            }
+        }
+        Manifold::new_with_values(&pos, &idx, &val).ok()
+    };
+    // Unusual input is reported as an error or, rarely, a panic; both mean "use the other method".
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (a, b) = (solid(a, &am)?, solid(b, &bm)?);
+        compute_boolean(&a, &b, match op { Op::Union => OpType::Add, Op::Subtract => OpType::Subtract, Op::Intersect => OpType::Intersect }).ok()
+    }))
+    .ok()??;
+    // Corners sharing a vertex and all its values share an output vertex.
+    let mut seen: std::collections::HashMap<(usize, [u32; 9]), u32> = Default::default();
+    for (t, h) in r.hs.chunks_exact(3).enumerate() {
+        for k in 0..3 {
+            let v = r.vals[t * 3 + k].0;
+            let i = *seen.entry((h[k].tail, v.map(f32::to_bits))).or_insert_with(|| {
+                let p = r.ps[h[k].tail];
+                let i = out.push_vertex(vec3(p.x as f32, p.y as f32, p.z as f32), Vec3::Y, vec2(v[0], v[1]));
+                out.col[i as usize] = vec4(v[2], v[3], v[4], v[5]);
+                out.mask[i as usize] = vec2(v[6], v[7]);
+                i
+            });
+            out.idx.push(i);
+        }
+        out.tri_mat.push(r.vals[t * 3].0[8].round() as u16);
+    }
+    if out.idx.is_empty() {
+        return (op != Op::Union).then(|| Geo { mats: vec![String::new()], ..Default::default() });
+    }
+    out.fill_attributes();
+    out.compact();
+    out.compute_normals(35.0);
+    Some(out)
+}
+
+/// Applies many tools at once. Tools that do not touch each other are solved together, so fifty
+/// slots cost about as much as one.
+pub fn boolean_many(a: &Geo, tools: &[&Geo], op: Op) -> Geo {
+    if op == Op::Intersect {
+        return tools.iter().fold(a.clone(), |g, t| boolean(&g, t, op));
+    }
+    let mut groups: Vec<(Vec<(Vec3, Vec3)>, Geo)> = Vec::new();
+    for t in tools {
+        let (lo, hi) = t.bounds();
+        let gap = (hi - lo).max_element() * 1e-3;
+        let clear = |b: &(Vec3, Vec3)| (lo - gap).cmpgt(b.1).any() || (hi + gap).cmplt(b.0).any();
+        match groups.iter_mut().find(|g| g.0.iter().all(clear)) {
+            Some(g) => { g.0.push((lo, hi)); g.1.merge(t); }
+            None => groups.push((vec![(lo, hi)], (*t).clone())),
+        }
+    }
+    groups.iter().fold(a.clone(), |g, t| boolean(&g, &t.1, op))
+}
+
 /// Combines two closed meshes. Cut surfaces keep the material of the mesh they came from.
 pub fn boolean(a: &Geo, b: &Geo, op: Op) -> Geo {
     let ((alo, ahi), (blo, bhi)) = (a.bounds(), b.bounds());
@@ -224,6 +316,9 @@ pub fn boolean(a: &Geo, b: &Geo, op: Op) -> Geo {
             Op::Subtract => a.clone(),
             Op::Intersect => Geo { mats: vec![String::new()], ..Default::default() },
         };
+    }
+    if let Some(g) = manifold(a, b, op) {
+        return g;
     }
     let eps = ((ahi - alo).length().max((bhi - blo).length()) as f64 * 2e-7).max(1e-7);
     let mut out = Geo { mats: a.mats.clone(), ..Default::default() };

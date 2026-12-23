@@ -607,7 +607,8 @@ fn paint(layers: &LuaTable, what: &str) -> LuaResult<(String, Vec<(String, Strin
         let color = o.get::<Col>("color")?;
         let (a, n) = (format!("la{i}"), format!("ln{i}"));
         code += "    {\n";
-        let sample = |uv: &str| format!("let q = {uv}; ta = mix({a}(q), {a}(q * 0.19 + 0.37), far * 0.75); tn = {n}(q);");
+        // Two copies at offsets that drift with slow noise, so the tile never lines up with itself.
+        let sample = |uv: &str| format!("let q = {uv}; let dx = dpdx(q); let dy = dpdy(q); let uk = noise2(q * 0.31) * 4.0 + 4.0; let ui = floor(uk); let oa = q + sin(vec2<f32>(3.0, 7.0) * ui); let ob = q + sin(vec2<f32>(3.0, 7.0) * (ui + 1.0)); let na = {n}_grad(oa, dx, dy); let nb = {n}_grad(ob, dx, dy); let um = smoothstep(0.2, 0.8, fract(uk) - 0.3 * (na.w - nb.w)); tn = mix(na, nb, um); ta = mix(mix({a}_grad(oa, dx, dy), {a}_grad(ob, dx, dy), um), {a}_grad(q * 0.19 + 0.37, dx * 0.19, dy * 0.19), far * 0.6);");
         match o.s("texture")? {
             Some(t) => {
                 tex.push((a.clone(), t.clone()));

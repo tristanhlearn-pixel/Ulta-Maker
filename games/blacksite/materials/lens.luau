@@ -1,0 +1,1 @@
+return { blend = "premultiplied", color = "#0a0d10", rough = 0.03, reflectance = 0.9, side = "double", surface = [[ let r = pow(1.0 - abs(dot(c.view, s.normal)), 3.0); s.albedo = vec3<f32>(0.01, 0.014, 0.016) + vec3<f32>(0.10, 0.04, 0.12) * r; s.alpha = 0.10 + r * 0.6; ]] }

@@ -7,7 +7,7 @@
 | `params` | defaults for `p`; each combination is built once and cached |
 | `build(p)` | returns a Geo, a list of Geos, or named parts: `{ body = geo, turret = { geo = g, pos = vec3(0,1,0), children = { barrel = {...} } } }`. Parts can be moved at run time with `e:part("turret").rot = ...` |
 | `masks = true` | bakes occlusion and edge wear for materials (`c.ao`, `c.edge`). Do this for props and characters |
-| `lods` | automatic by default; `{{ratio, distance}, ...}` or `false`. `lodScale` stretches the automatic distances |
+| `lods` | automatic by default; `false`, or `{{ratio, distance}, ...}`. A table of params in place of the ratio rebuilds the model that way: `{{0.4, 20}, {{limbs = 8}, 60}}`. `lodScale` stretches the automatic distances |
 | `cull`, `shadows`, `shape` | draw distance, shadow casting, default collider |
 | `skeleton`, `clips` | see animation |
 
@@ -44,7 +44,7 @@ assert(g.volume > 0)
 ## geo: meshes
 `box(w,h,d,{bevel,bevelSegs,segs}) sphere(r) ico(r,levels) cylinder(r,h,{top,bevel,segs}) cone capsule torus plane(w,d,{segs}) lathe({{r,y},...}) extrude(points,depth,{holes,bevel}) tube(points, radius or fn(t),{sides,closed}) sweep(section, path,{scale,twist,closed}) loft(rings) hull(points) mesh({pos,idx}) spline(points,count) merge(list)`.
 Edits change the mesh and return it: `:move :rotate :scale :recenter("bottom") :mat(name) :color(c or fn(pos,normal)) :twist(axis,deg) :bend(axis,toward,deg) :taper(axis,a,b) :warp(fn) :displace(fn) :roughen({amp,scale,ridged}) :subdivide(n) :subdivideTo(len) :relax(n) :mirror(axis) :array(n,step) :radial(n,axis) :solidify(t) :simplify(ratio) :smooth(angle) :flat() :flip() :masks() :bone(name) :cut(normal,d,capMaterial)`; copy with `:clone()`.
-Exact booleans on closed meshes: `:union(o) :subtract(o) :intersect(o)`.
+Exact booleans on closed meshes: `:union(o) :subtract(o) :intersect(o)`. Give a list to cut many holes at once, which is far faster than one by one.
 Queries: `tris size min max center volume openEdges`, `:points(n)` for scattering, `:parts()`, `:fracture({pieces, inner, focus})`.
 UVs are in metres, so textures keep one scale everywhere. `:uv("box" "planar" "cylinder" "sphere" "fit" "unwrap", {size})`.
 

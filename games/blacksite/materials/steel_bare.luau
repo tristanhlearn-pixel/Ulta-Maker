@@ -1,0 +1,1 @@
+return { color = "#a9a6a0", metal = 1, rough = 0.28, surface = [[ let n = noise2(vec2<f32>(c.uv.x * 30.0, c.uv.y * 700.0)); s.rough += n * 0.08; s.albedo *= 0.9 + n * 0.15; s.albedo *= mix(0.4, 1.0, c.ao); ]] }

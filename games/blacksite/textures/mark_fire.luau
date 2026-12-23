@@ -1,0 +1,1 @@
+return { size = { 512, 232 }, relief = 0.004, clamp = true, text = { label = { text = "SAFE  SEMI\\n   AUTO", res = { 512, 232 }, size = 0.36 } }, code = [[ let k = label(uv).x * smoothstep(-0.35, 0.05, tfbm(uv, 30.0, 4)); s.albedo = vec3<f32>(0.52, 0.52, 0.50); s.alpha = k; s.height = 0.5; s.rough = 0.8; ]] }

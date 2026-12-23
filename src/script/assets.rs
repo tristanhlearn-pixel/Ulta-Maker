@@ -103,7 +103,12 @@ fn raw_image(world: &mut World, path: &str) -> LuaResult<RawImage> {
 /// Builds a texture set from a definition: procedural `code`, or image files per map.
 pub fn build_texture(world: &mut World, what: &str, t: LuaTable) -> LuaResult<TexSet> {
     let o = Opts::new(Some(t), what);
-    let size = o.get::<V2>("size")?.map_or(vec2(1024.0, 1024.0), |v| v.0).as_uvec2();
+    let mut size = o.get::<V2>("size")?.map_or(vec2(1024.0, 1024.0), |v| v.0).as_uvec2();
+    // Smaller textures for slow machines: ULTRA_TEXTURES=512.
+    if let Some(m) = std::env::var("ULTRA_TEXTURES").ok().and_then(|v| v.parse::<u32>().ok()) {
+        let k = (size.max_element().div_ceil(m.max(16))).max(1);
+        size = (size / k).max(UVec2::splat(4));
+    }
     let clamp = o.flag("clamp", false)?;
     let relief = o.f("relief", 0.02)?;
     let mut set = TexSet { size, ..default() };
@@ -396,7 +401,10 @@ impl Collect {
     }
 }
 
-pub fn finish_model(world: &mut World, what: &str, nodes: Vec<(String, Option<usize>, Transform, Geo)>, o: &Opts, skeleton: Option<Arc<crate::anim::Skeleton>>, clips: Vec<String>) -> LuaResult<Model> {
+type Nodes = Vec<(String, Option<usize>, Transform, Geo)>;
+
+/// `far` holds separately built versions for some detail levels.
+pub fn finish_model(world: &mut World, what: &str, nodes: Nodes, far: &[Option<Nodes>], o: &Opts, skeleton: Option<Arc<crate::anim::Skeleton>>, clips: Vec<String>) -> LuaResult<Model> {
     // Whole model in one space.
     let mut whole = Geo::new();
     let mut world_tf: Vec<bevy::math::Affine3A> = Vec::new();
@@ -420,7 +428,7 @@ pub fn finish_model(world: &mut World, what: &str, nodes: Vec<(String, Option<us
         None => auto_lods(tris).into_iter().map(|(r, f)| (r, dist(f))).collect(),
         Some(LuaValue::Boolean(false)) => vec![],
         Some(LuaValue::Boolean(true)) => auto_lods(tris).into_iter().map(|(r, f)| (r, dist(f))).collect(),
-        Some(LuaValue::Table(t)) => t.sequence_values::<LuaTable>().map(|l| { let l = l?; Ok((l.get::<f32>(1)?, l.get::<f32>(2)?)) }).collect::<LuaResult<_>>().map_err(|_: LuaError| LuaError::runtime(format!("{what}: `lods` is false, or a list of {{ratio, distance}} such as {{{{0.4, 30}}, {{0.1, 80}}}}")))?,
+        Some(LuaValue::Table(t)) => t.sequence_values::<LuaTable>().map(|l| { let l = l?; Ok((if l.get::<LuaTable>(1).is_ok() { 1.0 } else { l.get::<f32>(1)? }, l.get::<f32>(2)?)) }).collect::<LuaResult<_>>().map_err(|_: LuaError| LuaError::runtime(format!("{what}: `lods` is false, or a list of {{ratio or params, distance}} such as {{{{0.4, 30}}, {{{{limbs = 8}}, 80}}}}")))?,
         Some(v) => return err(format!("{what}: `lods` must be a table or false, got {}", describe(&v))),
     };
     let sk = skeleton.as_deref();
@@ -430,7 +438,13 @@ pub fn finish_model(world: &mut World, what: &str, nodes: Vec<(String, Option<us
         for (mat, g) in g.split_by_material() {
             let leafy = !lods.is_empty() && g.is_foliage();
             let mut levels = vec![g];
-            for (ratio, _) in &lods {
+            for (i, (ratio, _)) in lods.iter().enumerate() {
+                if let Some(Some(f)) = far.get(i) {
+                    let g = f.iter().find(|n| n.0 == name).and_then(|n| n.3.split_by_material().into_iter().find(|m| m.0 == mat)).map(|m| m.1);
+                    // A material that disappears at a distance still needs something to draw.
+                    levels.push(g.unwrap_or_else(|| levels[0].simplify(0.01, 1.0, true)));
+                    continue;
+                }
                 if leafy {
                     levels.push(levels[0].thin(*ratio));
                     continue;
@@ -483,7 +497,7 @@ pub fn build_model(world: &mut World, lua: &Lua, what: &str, def: LuaTable, para
         o.allow(&["build"]);
         let path = super::game_file(world, &f)?;
         let im = crate::gltf_in::import(world, &path, &f, scale)?;
-        let mut m = finish_model(world, what, im.nodes, &o, im.skeleton, im.clips)?;
+        let mut m = finish_model(world, what, im.nodes, &[], &o, im.skeleton, im.clips)?;
         m.clips.extend(clips);
         o.finish()?;
         return Ok(m);
@@ -495,18 +509,37 @@ pub fn build_model(world: &mut World, lua: &Lua, what: &str, def: LuaTable, para
     if c.nodes.iter().all(|n| n.3.is_empty()) {
         return err(format!("{what}: build() returned no geometry"));
     }
-    if let Some(sk) = &skeleton {
-        for n in &mut c.nodes {
-            sk.check_bones(what, &n.3)?;
-            if !n.3.is_skinned() && !n.3.is_empty() {
-                n.3.bind_auto(&sk.segments(), 4.0, 3);
+    let dress = |nodes: &mut Nodes| -> LuaResult<()> {
+        for n in nodes.iter_mut().filter(|n| !n.3.is_empty()) {
+            if let Some(sk) = &skeleton {
+                sk.check_bones(what, &n.3)?;
+                if !n.3.is_skinned() { n.3.bind_auto(&sk.segments(), 4.0, 3); }
             }
+            if masks { n.3.bake_masks(48, 0.0); }
+        }
+        Ok(())
+    };
+    dress(&mut c.nodes)?;
+    // Detail levels given as params are built again from scratch: fewer limbs instead of mangled ones.
+    let mut far = Vec::new();
+    if let Some(LuaValue::Table(t)) = o.get::<LuaValue>("lods")? {
+        for l in t.sequence_values::<LuaTable>() {
+            let Ok(over) = l?.get::<LuaTable>(1) else { far.push(None); continue };
+            let q = lua.create_table()?;
+            for x in p.pairs::<LuaValue, LuaValue>() { let (k, v) = x?; q.set(k, v)?; }
+            for x in over.pairs::<String, LuaValue>() {
+                let (k, v) = x?;
+                if !p.contains_key(k.as_str())? { return err(format!("{what}: `lods` sets `{k}`, which is not in `params`")); }
+                q.set(k, v)?;
+            }
+            let r = super::reenter(world, || b.call::<LuaValue>(q))?;
+            let mut c = Collect { nodes: vec![] };
+            c.node(what, "root", None, r)?;
+            dress(&mut c.nodes)?;
+            far.push(Some(c.nodes));
         }
     }
-    if masks {
-        c.nodes.iter_mut().filter(|n| !n.3.is_empty()).for_each(|n| n.3.bake_masks(48, 0.0));
-    }
-    let m = finish_model(world, what, c.nodes, &o, skeleton, clips)?;
+    let m = finish_model(world, what, c.nodes, &far, &o, skeleton, clips)?;
     o.finish()?;
     Ok(m)
 }

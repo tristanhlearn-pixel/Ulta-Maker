@@ -1,0 +1,1 @@
+return { size = { 512, 128 }, relief = 0.004, clamp = true, text = { label = { text = "HWS-3 NV", res = { 512, 128 }, size = 0.8 } }, code = [[ let k = label(uv).x * smoothstep(-0.35, 0.05, tfbm(uv, 30.0, 4)); s.albedo = vec3<f32>(0.52, 0.52, 0.50); s.alpha = k; s.height = 0.5; s.rough = 0.8; ]] }

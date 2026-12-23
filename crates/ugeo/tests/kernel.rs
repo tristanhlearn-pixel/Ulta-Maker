@@ -221,3 +221,32 @@ fn repeated_cuts_never_leak() {
         }
     }
 }
+
+/// Slots, holes and engraving at millimetre scale, the way a detailed prop is made.
+#[test]
+fn many_small_booleans_stay_watertight() {
+    for run in 0..2 {
+        let mut rng = noise::Rng::new(run);
+        let ring: Vec<Vec2> = (0..8).map(|i| { let a = (22.5 + i as f32 * 45.0f32).to_radians(); vec2(a.cos(), a.sin()) * 0.0238 }).collect();
+        let mut g = extrude(&ring, &[], 0.3, 0.0012, 1, 1);
+        let mut bore = cylinder(0.019, 0.019, 0.32, 32, 1, 0.0);
+        bore.transform(Affine3A::from_rotation_x(std::f32::consts::FRAC_PI_2));
+        g = csg::boolean(&g, &bore, csg::Op::Subtract);
+        let start = g.volume();
+        let mut slots = Vec::new();
+        for i in 0..49 {
+            let mut slot = cuboid(vec3(0.012, 0.0072, 0.031), 0.003, 2, UVec3::ONE);
+            let a = (i % 7) as f32 * 0.7853982 + if run > 0 { rng.f32() } else { 0.0 };
+            slot.transform(Affine3A::from_rotation_z(a) * Affine3A::from_translation(vec3(0.023, 0.0, -0.124 + (i / 7) as f32 * 0.041)));
+            slots.push(slot);
+        }
+        let all = csg::boolean_many(&g, &slots.iter().collect::<Vec<_>>(), csg::Op::Subtract);
+        assert_eq!(all.open_edges(), 0);
+        for (i, s) in slots.iter().enumerate().take(if run == 0 { 49 } else { 14 }) {
+            g = csg::boolean(&g, s, csg::Op::Subtract);
+            assert_eq!(g.open_edges(), 0, "run {run}, slot {i}");
+        }
+        if run == 0 { assert!((all.volume() / g.volume() - 1.0).abs() < 1e-3, "both ways must agree"); }
+        assert!(g.volume() < start * 0.95 && g.volume() > start * 0.3, "{} of {start}", g.volume());
+    }
+}

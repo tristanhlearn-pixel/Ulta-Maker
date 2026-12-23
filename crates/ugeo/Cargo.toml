@@ -11,3 +11,4 @@ glam = "0.33"
 rayon = "1"
 meshopt = "0.7"
 earcut = "0.4"
+boolmesh = { version = "0.2.3", features = ["rayon"] }
