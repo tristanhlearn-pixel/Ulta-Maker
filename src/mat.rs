@@ -39,7 +39,7 @@ fn pooled(key: u64) -> Option<Handle<Shader>> {
 /// `Solid` never moves vertices, which lets the renderer merge its depth and shadow draws across
 /// materials. `Warp` runs the material's vertex code in every pass.
 macro_rules! extension {
-    ($name:ident, $prepass:expr) => {
+    ($name:ident, $warp:expr, $prepass:expr) => {
         #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
         #[data(50, UltraParams, binding_array(101))]
         #[bindless(index_table(range(50..68), binding(100)))]
@@ -89,7 +89,7 @@ macro_rules! extension {
         }
         impl MaterialExtension for $name {
             fn vertex_shader() -> ShaderRef {
-                PLACEHOLDER.into()
+                $prepass
             }
             fn fragment_shader() -> ShaderRef {
                 PLACEHOLDER.into()
@@ -103,7 +103,11 @@ macro_rules! extension {
             fn specialize(_: &MaterialExtensionPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
                 let data = key.bind_group_data;
                 let Some(s) = pooled(data.shader) else { return Ok(()) };
-                d.vertex.shader = s.clone();
+                // Materials that stay put use the engine's own vertex stage, so their depth matches the
+                // depth pass to the last bit.
+                if $warp {
+                    d.vertex.shader = s.clone();
+                }
                 if let Some(f) = &mut d.fragment {
                     f.shader = s.clone();
                 }
@@ -116,8 +120,8 @@ macro_rules! extension {
 /// Swapped for the material's own shader in `specialize`; only its presence matters.
 pub const PLACEHOLDER: Handle<Shader> = bevy::asset::uuid_handle!("5b0c0f0e-6d2a-4a52-9f0b-3b2f0a5f7c11");
 
-extension!(SolidExt, ShaderRef::Default);
-extension!(WarpExt, PLACEHOLDER.into());
+extension!(SolidExt, false, ShaderRef::Default);
+extension!(WarpExt, true, PLACEHOLDER.into());
 pub type SolidMat = ExtendedMaterial<StandardMaterial, SolidExt>;
 pub type WarpMat = ExtendedMaterial<StandardMaterial, WarpExt>;
 
@@ -179,6 +183,8 @@ pub struct MatSpec {
     pub depth_bias: f32,
     pub fog: bool,
     pub maps: TexSet,
+    /// Correction for light baking when shader code changes the overall colour.
+    pub average: Vec3,
     pub textures: Vec<(String, Handle<Image>)>,
     pub uniforms: Vec<(String, Vec4, u8)>,
     pub vertex: String,
@@ -192,7 +198,7 @@ impl Default for MatSpec {
         MatSpec {
             color: Vec4::ONE, rough: 0.7, metal: 0.0, normal: 1.0, ao: 1.0, size: 1.0, triplanar: false, parallax: 0.0, untile: 0.0, emissive: Vec3::ZERO, wind: 0.0,
             unlit: false, blend: Blend::Opaque, double_sided: false, cull: Some(Face::Back), reflectance: 0.5, clearcoat: 0.0, clearcoat_rough: 0.1, transmission: 0.0,
-            thickness: 0.0, ior: 1.5, absorb: None, subsurface: 0.0, anisotropy: 0.0, anisotropy_angle: 0.0, depth_bias: 0.0, fog: true, maps: TexSet::default(), textures: vec![], uniforms: vec![],
+            thickness: 0.0, ior: 1.5, absorb: None, subsurface: 0.0, anisotropy: 0.0, anisotropy_angle: 0.0, depth_bias: 0.0, fog: true, maps: TexSet::default(), average: Vec3::ONE, textures: vec![], uniforms: vec![],
             vertex: String::new(), surface: String::new(), light: String::new(), functions: String::new(),
         }
     }

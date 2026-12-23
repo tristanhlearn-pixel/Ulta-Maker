@@ -29,7 +29,7 @@ pub struct RawImage {
     pub data: std::sync::Arc<Vec<[f32; 4]>>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct TexSet {
     pub albedo: Option<Handle<Image>>,
     pub normal: Option<Handle<Image>>,
@@ -37,6 +37,14 @@ pub struct TexSet {
     pub emissive: Option<Handle<Image>>,
     pub size: UVec2,
     pub has_alpha: bool,
+    /// Mean linear albedo, for light baking.
+    pub average: Vec3,
+}
+
+impl Default for TexSet {
+    fn default() -> Self {
+        TexSet { albedo: None, normal: None, orm: None, emissive: None, size: UVec2::ZERO, has_alpha: false, average: Vec3::ONE }
+    }
 }
 
 fn uniform_lines(u: &[(String, Vec4, u8)]) -> String {
@@ -127,12 +135,20 @@ pub fn bake(world: &mut World, spec: &TexSpec) -> Result<TexSet, String> {
     let col = |i: usize| -> Vec<[u8; 4]> { px.par_iter().map(|p| p[i].to_le_bytes()).collect() };
     let albedo = col(0);
     let has_alpha = albedo.par_iter().any(|p| p[3] < 250);
+    let average = mean(&albedo);
     let emissive = col(2);
     let glows = emissive.par_iter().any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0);
     let normal = (!flat).then(|| normals(&height, w, h, spec.relief, spec.clamp));
     let mut images = world.resource_mut::<Assets<Image>>();
     let mut add = |d: Vec<[u8; 4]>, srgb: bool| Some(images.add(image(d, w, h, srgb, spec.clamp)));
-    Ok(TexSet { albedo: add(albedo, true), normal: normal.and_then(|n| add(n, false)), orm: add(col(1), false), emissive: if glows { add(emissive, true) } else { None }, size: uvec2(w, h), has_alpha })
+    Ok(TexSet { albedo: add(albedo, true), normal: normal.and_then(|n| add(n, false)), orm: add(col(1), false), emissive: if glows { add(emissive, true) } else { None }, size: uvec2(w, h), has_alpha, average })
+}
+
+/// Average colour in linear light.
+pub fn mean(p: &[[u8; 4]]) -> Vec3 {
+    let n = (p.len() / 4096).max(1);
+    let (s, k) = p.iter().step_by(n).fold((Vec3::ZERO, 0.0), |(s, k), c| { let l = Color::srgb_u8(c[0], c[1], c[2]).to_linear(); (s + vec3(l.red, l.green, l.blue), k + 1.0) });
+    s / k
 }
 
 /// Tangent-space normals from height, with the height kept in alpha.
@@ -193,4 +209,34 @@ pub fn load_raw(path: &std::path::Path) -> Result<RawImage, String> {
     let size = uvec2(im.width(), im.height());
     let d = im.pixels().map(|p| { let c = Color::srgba_u8(p[0], p[1], p[2], p[3]).to_linear(); [c.red, c.green, c.blue, c.alpha] }).collect();
     Ok(RawImage { size, data: std::sync::Arc::new(d) })
+}
+
+/// Draws text into a mask readable by texture code, for signs, stencils and labels.
+/// Lines are centred; `size` is the letter height as a fraction of the image height.
+pub fn text(s: &str, w: u32, h: u32, size: f32, align: f32) -> RawImage {
+    use ab_glyph::{Font, FontRef, ScaleFont, point};
+    let font = FontRef::try_from_slice(bevy::text::DEFAULT_FONT_DATA).expect("built-in font");
+    let sf = font.as_scaled(size * h as f32);
+    let lines: Vec<&str> = s.split('\n').collect();
+    let mut px = vec![[0f32, 0.0, 0.0, 1.0]; (w * h) as usize];
+    let lh = sf.height();
+    let mut y = (h as f32 - lh * lines.len() as f32) * 0.5 + sf.ascent();
+    for l in lines {
+        let width: f32 = l.chars().map(|c| sf.h_advance(font.glyph_id(c))).sum();
+        let mut x = (w as f32 - width) * align;
+        for c in l.chars() {
+            let id = font.glyph_id(c);
+            let g = id.with_scale_and_position(size * h as f32, point(x, y));
+            x += sf.h_advance(id);
+            if let Some(o) = font.outline_glyph(g) {
+                let b = o.px_bounds();
+                o.draw(|dx, dy, v| {
+                    let (i, j) = (b.min.x as i32 + dx as i32, b.min.y as i32 + dy as i32);
+                    if i >= 0 && j >= 0 && (i as u32) < w && (j as u32) < h { let p = &mut px[(i as u32 + j as u32 * w) as usize]; let m = p[0].max(v); *p = [m, m, m, 1.0]; }
+                });
+            }
+        }
+        y += lh;
+    }
+    RawImage { size: uvec2(w, h), data: std::sync::Arc::new(px) }
 }

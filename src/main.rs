@@ -5,6 +5,7 @@ mod app;
 mod audio;
 mod env;
 mod fx;
+mod gi;
 mod gltf_in;
 mod gpu;
 mod ibl;

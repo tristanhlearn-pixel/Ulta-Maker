@@ -7077,6 +7077,7 @@ dependencies = [
 name = "ultra-maker"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "avian3d",
  "base64 0.22.1",

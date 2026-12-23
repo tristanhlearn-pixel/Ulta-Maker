@@ -234,7 +234,7 @@ function world._addScript(e, name, params)
 end
 
 ---------------------------------------------------------------- spawning
-local spawnKeys = set("name", "tags", "model", "params", "material", "pos", "rot", "scale", "parent", "body", "light", "script", "scripts", "children", "play", "shadows", "cull", "visible", "data", "fx", "sound", "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim", "prefab")
+local spawnKeys = set("name", "tags", "model", "params", "material", "pos", "rot", "scale", "parent", "body", "light", "script", "scripts", "children", "play", "shadows", "cull", "visible", "data", "fx", "sound", "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim", "prefab", "movable")
 
 -- world.spawn("tree", {pos=...}) uses a prefab or model by that name; world.spawn({...}) describes one inline.
 function world.spawn(what, opts)
@@ -271,6 +271,7 @@ function world.spawn(what, opts)
 		for _, k in { "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim" } do if def[k] then e[k] = def[k] end end
 		if def.model then E.setModel(e.id, def.model, def.params, def.material, def.shadows, def.cull) end
 		if def.body then e:body(def.body) end
+		if def.movable then E.movable(e.id) end
 		if def.light then e:light(def.light) end
 		if def.visible == false then e.visible = false end
 		if def.play then if type(def.play) == "table" then e:play(def.play[1], def.play[2]) else e:play(def.play) end end
@@ -720,6 +721,19 @@ function world.fx(what, o)
 	if c.sound and world.sound then world.sound(c.sound, { pos = at }) end
 	return h
 end
+-- Projects a texture onto whatever is there: {texture, pos, normal, size, depth, rotate, parent, life}.
+function world.decal(t)
+	t = table.clone(t)
+	local parent, life = t.parent, t.life
+	t.parent, t.life = nil, nil
+	local e = wrap(E.decal(t, parent and parent.id), "decal")
+	if life then world.after(life, function() if e.alive then e:destroy() end end) end
+	return e
+end
+-- A box of haze that shows light shafts: {center, size, density, color}.
+function world.fogBox(t) return wrap(E.fogBox(t), "fog") end
+-- Bakes bounced light and reflections for everything fixed in place. Call it last in a scene's build.
+function world.bakeLight(t) return E.bakeLight(t) end
 -- A ribbon that follows an entity: {width=, endWidth=, life=, color=, material=, offset=, normal=}.
 function world.trail(e, o) return wrap(E.trail(e.id, o or {}), "trail") end
 

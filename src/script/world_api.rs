@@ -144,13 +144,13 @@ pub fn attach_model(world: &mut World, lua: &Lua, root: Entity, id: &str, m: &Ar
     old.into_iter().for_each(|e| { world.despawn(e); });
     world.entity_mut(root).remove::<(Mesh3d, MeshMaterial3d<SolidMat>, MeshMaterial3d<WarpMat>, SkinnedMesh, VisibilityRange, Animator)>();
     let scale = world.get::<Transform>(root).map_or(1.0, |t| t.scale.max_element());
-    let resolve = |world: &mut World, slot: &str| -> LuaResult<Mat> {
+    let resolve = |world: &mut World, slot: &str| -> LuaResult<(Mat, String)> {
         let id = match swap {
             Some(LuaValue::String(s)) => s.to_string_lossy(),
             Some(LuaValue::Table(t)) => t.get::<Option<String>>(slot)?.unwrap_or(slot.into()),
             _ => slot.into(),
         };
-        assets::material(world, lua, &id)
+        Ok((assets::material(world, lua, &id)?, id))
     };
     // Joints first, so skinned parts can refer to them.
     let mut skin = None;
@@ -178,10 +178,10 @@ pub fn attach_model(world: &mut World, lua: &Lua, root: Entity, id: &str, m: &Ar
         };
         ents.push(e);
         for p in &n.parts {
-            let mat = resolve(world, &p.mat)?;
+            let (mat, shown) = resolve(world, &p.mat)?;
             for (l, mesh) in p.lods.iter().enumerate() {
                 let mut x = if simple { world.entity_mut(e) } else { world.spawn((Transform::IDENTITY, Visual, ChildOf(e))) };
-                x.insert((Mesh3d(mesh.clone()), Slot(p.mat.clone())));
+                x.insert((Mesh3d(mesh.clone()), Slot(p.mat.clone()), Shown(shown.clone())));
                 mat.insert(&mut x);
                 if let Some(r) = range(&m.ranges, l, cull, scale) { x.insert(r); }
                 if !shadows || !m.shadows { x.insert(NotShadowCaster); }
@@ -206,6 +206,9 @@ pub fn range(ranges: &[f32], l: usize, cull: f32, scale: f32) -> Option<Visibili
 
 #[derive(Component)]
 pub struct Visual;
+/// The material currently on a part, when it differs from the authored one.
+#[derive(Component)]
+pub struct Shown(pub String);
 /// The material name a mesh part was authored with.
 #[derive(Component)]
 pub struct Slot(pub String);
@@ -661,6 +664,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let mat = assets::material(w, lua, &id)?;
             let mut x = w.entity_mut(p);
             x.remove::<(MeshMaterial3d<SolidMat>, MeshMaterial3d<WarpMat>)>();
+            x.insert(Shown(id));
             mat.insert(&mut x);
         }
         Ok(())
@@ -713,7 +717,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         let c = o.col("color", Vec3::ONE)?;
         let color = Color::linear_rgb(c.x, c.y, c.z);
         let intensity = o.f("intensity", 1.0)? * env::LIGHT_LUMENS;
-        let (range, radius, shadows) = (o.f("range", 20.0)?, o.f("radius", 0.05)?, o.flag("shadows", false)?);
+        // Shafts need shadows to have edges.
+        let shafts = o.flag("shafts", false)?;
+        let (range, radius, shadows) = (o.f("range", 20.0)?, o.f("radius", 0.05)?, o.flag("shadows", shafts)?);
+        if shafts { w.entity_mut(e).insert(bevy::light::VolumetricLight); } else { w.entity_mut(e).remove::<bevy::light::VolumetricLight>(); }
         match o.s("type")?.as_deref() {
             None | Some("point") => { w.entity_mut(e).insert(PointLight { color, intensity, range, radius, shadow_maps_enabled: shadows, ..default() }); }
             Some("spot") => { let a = o.f("angle", 40.0)?; let soft = o.f("softness", 0.3)?; let outer = (a * 0.5).to_radians().min(1.5); w.entity_mut(e).insert(SpotLight { color, intensity, range, radius, shadow_maps_enabled: shadows, outer_angle: outer, inner_angle: outer * (1.0 - soft.clamp(0.0, 1.0)), ..default() }); }
@@ -724,6 +731,39 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         o.finish()
     }));
 
+    f!("movable", |_, i: f64| with(|w| { let e = ent(w, i)?; w.entity_mut(e).insert(crate::gi::Movable); Ok(()) }));
+    f!("bakeLight", |_, t: LuaTable| with(|w| {
+        let o = Opts::new(Some(t), "bakeLight");
+        let areas = |k: &str, cell: f32| -> LuaResult<Vec<crate::gi::Area>> { o.get::<LuaTable>(k)?.map(|t| t.sequence_values::<LuaTable>().map(|a| { let a = Opts::new(Some(a?), format!("bakeLight {k}")); let r = crate::gi::Area { center: a.v3("center", Vec3::ZERO)?, size: a.v3("size", Vec3::splat(10.0))?.max(Vec3::splat(0.1)), cell: a.f("cell", cell)?.max(0.1) }; a.finish()?; Ok(r) }).collect()).unwrap_or(Ok(vec![])) };
+        let s = crate::gi::Settings { volumes: areas("volumes", 1.0)?, probes: areas("probes", 1.0)?, samples: o.u("samples", 512)?.clamp(16, 8192), bounces: o.u("bounces", 3)?.min(12), probe_size: o.u("probeSize", 64)?.clamp(8, 512).next_power_of_two(), boost: o.f("boost", 1.0)? };
+        o.finish()?;
+        if s.volumes.is_empty() && s.probes.is_empty() { return err("bakeLight: give `volumes` and/or `probes`, each a list of {center, size}"); }
+        crate::gi::bake(w, &s).map_err(LuaError::runtime)
+    }));
+    f!("fogBox", |_, t: LuaTable| with(|w| {
+        let o = Opts::new(Some(t), "fogBox");
+        let c = o.col("color", Vec3::ONE)?;
+        let e = w.spawn((Owned, Name::new("fog"), bevy::light::FogVolume { fog_color: Color::linear_rgb(c.x, c.y, c.z), density_factor: o.f("density", 0.05)?, scattering: o.f("scattering", 0.3)?, absorption: o.f("absorption", 0.1)?, scattering_asymmetry: o.f("forward", 0.6)?, light_intensity: o.f("light", 1.0)?, ..default() }, Transform::from_translation(o.v3("center", Vec3::ZERO)?).with_scale(o.v3("size", Vec3::splat(10.0))?))).id();
+        o.finish()?;
+        w.resource_mut::<EnvState>().env.shafts = true;
+        w.resource_mut::<EnvState>().dirty = true;
+        Ok(id(e))
+    }));
+    f!("decal", |_, (t, parent): (LuaTable, Option<f64>)| with(|w| {
+        let o = Opts::new(Some(t), "decal");
+        let name = o.s("texture")?.ok_or_else(|| LuaError::runtime("decal needs a `texture`"))?;
+        let s = assets::texture(w, &name)?;
+        let (p, n) = (o.v3("pos", Vec3::ZERO)?, o.v3("normal", Vec3::Y)?.normalize_or(Vec3::Y));
+        let size = o.get::<V2>("size")?.map_or(Vec2::ONE, |v| v.0);
+        let depth = o.f("depth", 0.3)?;
+        let up = if n.y.abs() > 0.95 { Vec3::NEG_Z } else { Vec3::Y };
+        let rot = Transform::IDENTITY.looking_to(-n, up).rotation * Quat::from_rotation_z(o.f("rotate", 0.0)?.to_radians());
+        let parent = match parent { Some(p) => Some(ent(w, p)?), None => None };
+        o.finish()?;
+        let mut e = w.spawn((Owned, Name::new("decal"), Visibility::default(), bevy::light::ClusteredDecal { base_color_texture: s.albedo, normal_map_texture: s.normal, metallic_roughness_texture: s.orm, emissive_texture: s.emissive, ..default() }, Transform { translation: p, rotation: rot, scale: vec3(size.x, size.y, depth * 2.0) }));
+        if let Some(p) = parent { e.insert(ChildOf(p)); }
+        Ok(id(e.id()))
+    }));
     // Physics
     f!("body", |_, (i, t): (f64, LuaTable)| with(|w| { let e = ent(w, i)?; set_body(w, e, t) }));
     f!("removeBody", |_, i: f64| with(|w| { let e = ent(w, i)?; w.entity_mut(e).remove::<(RigidBody, Collider, Walker, Sensor)>(); Ok(()) }));

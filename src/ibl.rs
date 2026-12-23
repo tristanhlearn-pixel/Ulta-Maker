@@ -14,7 +14,7 @@ struct Cube {
 }
 
 /// Direction through a texel, in the cubemap's own left-handed space.
-fn dir(face: usize, u: f32, v: f32) -> Vec3 {
+pub fn dir(face: usize, u: f32, v: f32) -> Vec3 {
     match face {
         0 => vec3(1.0, -v, -u),
         1 => vec3(-1.0, -v, u),
@@ -40,6 +40,12 @@ impl Cube {
     }
 
     fn sample(&self, d: Vec3) -> Vec3 {
+        sample(&self.px, self.n, d)
+    }
+}
+
+fn sample(px: &[Vec3], size: usize, d: Vec3) -> Vec3 {
+    {
         let a = d.abs();
         let (f, u, v) = if a.x >= a.y && a.x >= a.z {
             if d.x > 0.0 { (0, -d.z / a.x, -d.y / a.x) } else { (1, d.z / a.x, -d.y / a.x) }
@@ -50,13 +56,18 @@ impl Cube {
         } else {
             (5, -d.x / a.z, -d.y / a.z)
         };
-        let n = self.n as f32;
+        let n = size as f32;
         let (x, y) = (((u * 0.5 + 0.5) * n - 0.5).clamp(0.0, n - 1.0), ((v * 0.5 + 0.5) * n - 0.5).clamp(0.0, n - 1.0));
         let (x0, y0) = (x as usize, y as usize);
-        let (x1, y1) = ((x0 + 1).min(self.n - 1), (y0 + 1).min(self.n - 1));
-        let at = |x: usize, y: usize| self.px[(f * self.n + y) * self.n + x];
+        let (x1, y1) = ((x0 + 1).min(size - 1), (y0 + 1).min(size - 1));
+        let at = |x: usize, y: usize| px[(f * size + y) * size + x];
         at(x0, y0).lerp(at(x1, y0), x.fract()).lerp(at(x0, y1).lerp(at(x1, y1), x.fract()), y.fract())
     }
+}
+
+/// Reads a cube of `n`² faces in the cubemap's own space.
+pub fn lookup(px: &[Vec3], n: usize, d: Vec3) -> Vec3 {
+    sample(px, n, d)
 }
 
 fn hammersley(i: u32, n: u32) -> Vec2 {
@@ -93,14 +104,14 @@ fn image(levels: Vec<Vec<Vec3>>, n: usize) -> Image {
     im
 }
 
-fn half(v: f32) -> u16 {
+pub fn half(v: f32) -> u16 {
     let b = v.clamp(0.0, 65000.0).to_bits();
     let e = (b >> 23) as i32 - 112;
     if e <= 0 { return if e < -10 { 0 } else { (((b & 0x7F_FFFF) | 0x80_0000) >> (14 - e)) as u16 }; }
     ((e as u32) << 10 | (b >> 13 & 0x3FF)) as u16
 }
 
-fn unhalf(h: u16) -> f32 {
+pub fn unhalf(h: u16) -> f32 {
     let (e, m) = ((h >> 10 & 31) as i32, (h & 1023) as f32);
     if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
 }

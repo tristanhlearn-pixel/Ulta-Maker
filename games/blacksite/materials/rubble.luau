@@ -1,0 +1,1 @@
+return { texture = "rubble", size = 2.2, triplanar = true, rough = 1, surface = [[ s.albedo = mix(vec3<f32>(luma(s.albedo)), s.albedo, 0.6); s.albedo *= mix(0.4, 1.0, smoothstep(0.15, 0.9, c.ao)); ]] }

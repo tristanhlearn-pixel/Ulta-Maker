@@ -1,0 +1,1 @@
+return { texture = "steel_rust", size = 1.4, triplanar = true, rough = 1, metal = 1, surface = [[ s.albedo = mix(vec3<f32>(luma(s.albedo)), s.albedo, 0.6) * 1.5; let dirt = smoothstep(0.8, 0.3, c.ao); s.albedo *= 1.0 - dirt * 0.5; let e = smoothstep(0.62, 0.78, c.edge + noise3(c.wpos * 20.0) * 0.15); s.albedo = mix(s.albedo, vec3<f32>(0.32, 0.22, 0.15), e * 0.5); ]] }

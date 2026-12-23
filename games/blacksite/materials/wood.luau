@@ -1,0 +1,1 @@
+return { texture = "wood_old", size = 1.1, rough = 1, surface = [[ s.albedo *= mix(0.45, 1.0, smoothstep(0.2, 0.9, c.ao)); s.albedo = mix(s.albedo, s.albedo * 1.6, smoothstep(0.62, 0.78, c.edge) * 0.6); ]] }

@@ -189,6 +189,8 @@ impl Session {
     fn newest(&self, game: &str) -> Option<std::time::SystemTime> {
         fn walk(d: &Path, best: &mut Option<std::time::SystemTime>) {
             for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                // Baked light is written by the engine itself.
+                if e.file_name() == "baked" { continue; }
                 if let Ok(m) = e.metadata() {
                     if m.is_dir() { walk(&e.path(), best) }
                     // Directory times count too, so deletions trigger a reload.

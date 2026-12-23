@@ -116,6 +116,18 @@ pub fn build_texture(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Te
                 ident(&k, what)?;
                 inputs.push((k, raw_image(world, &v)?));
             }
+        }
+        if let Some(t) = o.get::<LuaTable>("text")? {
+            for p in t.pairs::<String, LuaTable>() {
+                let (k, v) = p?;
+                ident(&k, what)?;
+                let to = Opts::new(Some(v), format!("{what} text `{k}`"));
+                let res = to.get::<V2>("res")?.map_or(vec2(1024.0, 256.0), |v| v.0).clamp(Vec2::splat(16.0), Vec2::splat(4096.0)).as_uvec2();
+                inputs.push((k, tex::text(&to.text("text")?, res.x, res.y, to.f("size", 0.6)?, to.f("align", 0.5)?)));
+                to.finish()?;
+            }
+        }
+        {
             if inputs.len() > 4 {
                 return err(format!("{what}: at most 4 inputs"));
             }
@@ -156,7 +168,8 @@ pub fn texture(world: &mut World, id: &str) -> LuaResult<TexSet> {
         return Ok(t.clone());
     }
     let set = if id.starts_with("files/") {
-        TexSet { albedo: Some(file_image(world, id, true, false)?), ..default() }
+        let average = { let r = raw_image(world, id)?; let n = (r.data.len() / 4096).max(1); r.data.iter().step_by(n).fold(Vec3::ZERO, |s, p| s + vec3(p[0], p[1], p[2])) / r.data.len().div_ceil(n) as f32 };
+        TexSet { albedo: Some(file_image(world, id, true, false)?), average, ..default() }
     } else {
         let t = super::load_def(world, "textures", id)?;
         build_texture(world, &format!("textures/{id}"), t)?
@@ -242,6 +255,7 @@ pub fn material_spec(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Ma
         depth_bias: o.f("depthBias", 0.0)?,
         fog: o.flag("fog", true)?,
         maps,
+        average: o.col("average", Vec3::ONE)?,
         textures,
         uniforms: uniforms(o.get("uniforms")?, what, mat::MAX_UNIFORMS)?,
         vertex: o.text("vertex")?,

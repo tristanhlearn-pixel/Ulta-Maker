@@ -64,6 +64,8 @@ pub struct Env {
     pub fog_sun: f32,
     pub volumetric: f32,
     pub volumetric_steps: u32,
+    /// Light shafts inside placed fog boxes, without fog everywhere.
+    pub shafts: bool,
     pub exposure: f32,
     pub auto_exposure: Option<(f32, f32, f32)>,
     pub tonemap: Tonemapping,
@@ -104,7 +106,7 @@ impl Default for Env {
             sky: SkyKind::Painted, top: vec3(0.10, 0.27, 0.62), horizon: vec3(0.55, 0.70, 0.86), ground: vec3(0.16, 0.15, 0.14), sky_code: String::new(), sky_functions: String::new(), sky_uniforms: vec![], sky_size: 512,
             cloud_cover: 0.0, cloud_scale: 1.0, cloud_offset: Vec2::ZERO, cloud_color: Vec3::ONE, stars: 0.0,
             sun_elevation: 45.0, sun_azimuth: 35.0, sun_color: vec3(1.0, 0.95, 0.87), sun_intensity: 1.0, sun_shadows: true, sun_soft: 0.0, shadow_distance: 150.0, shadow_cascades: 4, shadow_size: 2048,
-            ambient: 0.8, ambient_color: Vec3::ONE, ambient_flat: 0.0, fog_density: 0.0, fog_color: None, fog_sun: 0.6, volumetric: 0.0, volumetric_steps: 48, exposure: 0.0, auto_exposure: None,
+            ambient: 0.8, ambient_color: Vec3::ONE, ambient_flat: 0.0, fog_density: 0.0, fog_color: None, fog_sun: 0.6, volumetric: 0.0, volumetric_steps: 48, shafts: false, exposure: 0.0, auto_exposure: None,
             tonemap: Tonemapping::AcesFitted, contrast: 1.12, saturation: 1.08, temperature: 0.0, tint: 0.0, lift: Vec3::ZERO, gain: Vec3::ONE, grain: 0.0,
             bloom: 0.12, bloom_threshold: 0.0, ao: 1.0, ao_radius: 0.6, ssr: false, contact_shadows: true, dof: None, motion_blur: 0.0, vignette: 0.0, chroma: 0.0, distortion: 0.0, sharpen: 0.0, aa: Aa::Taa,
         }
@@ -141,8 +143,8 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<EnvState>().insert_resource(GlobalAmbientLight::NONE).insert_resource(ClearColor(Color::BLACK)).add_systems(PostUpdate, apply.before(bevy::transform::TransformSystems::Propagate));
 }
 
-/// The sky as `(visible cubemap, lighting)`.
-pub fn bake_sky(world: &mut World, e: &Env, n: u32) -> Result<(Handle<Image>, EnvironmentMapLight), String> {
+/// Half-float RGBA pixels of the painted sky, six faces.
+fn sky_raw(world: &mut World, e: &Env, n: u32) -> Result<Vec<u8>, String> {
     let user: String = e.sky_uniforms.iter().enumerate().map(|(i, (n, _, c))| format!("    let {n} = K.user[{i}]{};\n", swizzle(*c))).collect();
     let src = include_str!("shaders/sky.wgsl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &e.sky_functions).replace("//@UNIFORMS", &user).replace("//@CODE", &e.sky_code);
     let mut k: Vec<[f32; 4]> = vec![
@@ -156,9 +158,21 @@ pub fn bake_sky(world: &mut World, e: &Env, n: u32) -> Result<(Handle<Image>, En
         [e.stars, if e.sun_intensity > 0.0 { 1.0 } else { 0.0 }, 1.0, n as f32],
     ];
     k.extend((0..16).map(|i| e.sky_uniforms.get(i).map_or([0.0; 4], |u| u.1.to_array())));
-    let mut out = gpu::run(world, &src, &[Bind::Uniform(bytemuck::cast_slice(&k)), Bind::Out((n * n * 6 * 8) as u64)], [n.div_ceil(8), n.div_ceil(8), 6])?;
-    let (diffuse, specular) = crate::ibl::filter(&out[0], n as usize);
-    let mut im = Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 6 }, TextureDimension::D2, out.remove(0), TextureFormat::Rgba16Float, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+    Ok(gpu::run(world, &src, &[Bind::Uniform(bytemuck::cast_slice(&k)), Bind::Out((n * n * 6 * 8) as u64)], [n.div_ceil(8), n.div_ceil(8), 6])?.remove(0))
+}
+
+/// The same pixels as linear colours, for the light baker.
+pub fn sky_pixels(world: &mut World, e: &Env, n: u32) -> Result<(Vec<Vec3>, usize), String> {
+    let raw = sky_raw(world, e, n)?;
+    let h = |c: &[u8], i: usize| crate::ibl::unhalf(u16::from_le_bytes([c[i], c[i + 1]]));
+    Ok((raw.chunks_exact(8).map(|c| vec3(h(c, 0), h(c, 2), h(c, 4))).collect(), n as usize))
+}
+
+/// The sky as `(visible cubemap, lighting)`.
+pub fn bake_sky(world: &mut World, e: &Env, n: u32) -> Result<(Handle<Image>, EnvironmentMapLight), String> {
+    let raw = sky_raw(world, e, n)?;
+    let (diffuse, specular) = crate::ibl::filter(&raw, n as usize);
+    let mut im = Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 6 }, TextureDimension::D2, raw, TextureFormat::Rgba16Float, bevy::asset::RenderAssetUsages::RENDER_WORLD);
     im.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
     im.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
     let mut a = world.resource_mut::<Assets<Image>>();
@@ -198,7 +212,7 @@ fn apply(world: &mut World) {
         CascadeShadowConfigBuilder { num_cascades: e.shadow_cascades.clamp(1, 4) as usize, minimum_distance: 0.1, maximum_distance: e.shadow_distance, first_cascade_far_bound: (e.shadow_distance * 0.06).clamp(2.0, 30.0), overlap_proportion: 0.2 }.build(),
         SunDisk::EARTH,
     ));
-    if e.volumetric > 0.0 { s.insert(VolumetricLight); } else { s.remove::<VolumetricLight>(); }
+    if e.volumetric > 0.0 || e.shafts { s.insert(VolumetricLight); } else { s.remove::<VolumetricLight>(); }
     world.insert_resource(bevy::light::DirectionalLightShadowMap { size: e.shadow_size.clamp(256, 8192).next_power_of_two() as usize });
 
     // Sky
@@ -239,7 +253,7 @@ fn apply(world: &mut World) {
     world.insert_resource(GlobalAmbientLight { color: Color::linear_rgb(e.ambient_color.x, e.ambient_color.y, e.ambient_color.z), brightness: e.ambient_flat * white(), affects_lightmapped_meshes: true });
 
     // Volumetric fog fills a box that follows the camera.
-    let vols: Vec<Entity> = world.query_filtered::<Entity, With<FogVolume>>().iter(world).collect();
+    let vols: Vec<Entity> = world.query_filtered::<Entity, (With<FogVolume>, With<FollowCamera>)>().iter(world).collect();
     vols.into_iter().for_each(|x| { world.despawn(x); });
     if e.volumetric > 0.0 {
         let c = e.fog_color.unwrap_or(e.horizon);
@@ -271,9 +285,10 @@ fn apply(world: &mut World) {
     toggle!(e.motion_blur > 0.0, MotionBlur { shutter_angle: e.motion_blur, samples: 4 }, MotionBlur);
     toggle!(e.vignette > 0.0, Vignette { intensity: e.vignette, ..default() }, Vignette);
     toggle!(e.chroma > 0.0, ChromaticAberration { intensity: e.chroma * 0.02, ..default() }, ChromaticAberration);
-    toggle!(e.distortion != 0.0, LensDistortion { intensity: e.distortion, ..default() }, LensDistortion);
+    toggle!(e.distortion != 0.0, LensDistortion { intensity: e.distortion, scale: 1.0 - e.distortion.abs() * 0.35, ..default() }, LensDistortion);
     toggle!(e.sharpen > 0.0, ContrastAdaptiveSharpening { enabled: true, sharpening_strength: e.sharpen, denoise: false }, ContrastAdaptiveSharpening);
-    toggle!(e.volumetric > 0.0, VolumetricFog { ambient_intensity: 0.2, step_count: e.volumetric_steps, jitter: 0.5, ..default() }, VolumetricFog);
+    let shafts = e.volumetric > 0.0 || e.shafts;
+    toggle!(shafts, VolumetricFog { ambient_intensity: 0.0, step_count: e.volumetric_steps, jitter: 0.5, ..default() }, VolumetricFog);
     let aa = if fast && e.aa == Aa::Taa { Aa::Smaa } else { e.aa };
     toggle!(aa == Aa::Taa, TemporalAntiAliasing::default(), TemporalAntiAliasing);
     toggle!(aa == Aa::Smaa, Smaa::default(), Smaa);
