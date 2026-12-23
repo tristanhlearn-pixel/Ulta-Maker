@@ -1,0 +1,13 @@
+-- Boxy near-future sedan. Panels are cut into one sculpted body; lights are separate glowing strips.
+return { params = { color = "#7a1f2b", seed = 1, wreck = false }, masks = true, shape = "box", lods = { { 0.4, 26 }, { 0.12, 60 } }, build = function(p)
+	local body = sdf.box(1.86, 0.62, 4.5, { round = 0.16 }):move(vec3(0, 0.62, 0)):union(sdf.box(1.60, 0.56, 2.25, { round = 0.22 }):move(vec3(0, 1.10, 0.18)), 0.14)
+	body = body:subtract(sdf.box(3, 0.5, 1.4, { round = 0.1 }):rotate(vec3(24, 0, 0)):move(vec3(0, 1.38, -1.62)), 0.08):subtract(sdf.box(3, 0.4, 1.0, { round = 0.1 }):rotate(vec3(-20, 0, 0)):move(vec3(0, 1.36, 2.05)), 0.08)
+	for _, z in { -1.42, 1.42 } do body = body:subtract(sdf.cylinder(0.40, 2.4):rotate(vec3(0, 0, 90)):move(vec3(0, 0.36, z)), 0.03) end
+	for _, z in { -0.62, 0.38, 1.22 } do body = body:subtract(sdf.box(2.4, 0.62, 0.014):move(vec3(0, 0.80, z)), 0.004) end body = body:subtract(sdf.box(2.4, 0.016, 3.2):move(vec3(0, 0.54, 0)), 0.004):subtract(sdf.box(1.5, 0.02, 0.014):move(vec3(0, 0.93, -1.0)), 0.004)
+	local l = { body:geo({ voxel = 0.034, sharp = 1, smooth = 40 }):simplify(0.4):mat("carpaint"):color(p.color) }
+	local function glass(w, h, pos, rot) table.insert(l, geo.box(w, h, 0.02, { bevel = 0.008 }):rotate(rot):move(pos):mat("#07090c rough=0.05 metal=0.2 clearcoat=1")) end
+	glass(1.42, 0.56, vec3(0, 1.13, -0.98), vec3(-52, 0, 0)) glass(1.36, 0.46, vec3(0, 1.15, 1.36), vec3(55, 0, 0)) for _, x in { -1, 1 } do glass(0.86, 0.34, vec3(0.785 * x, 1.14, -0.14), vec3(0, 90, 0)) glass(0.76, 0.34, vec3(0.785 * x, 1.14, 0.78), vec3(0, 90, 0)) end
+	for _, z in { -1.42, 1.42 } do for _, x in { -0.84, 0.84 } do
+		table.insert(l, geo.torus(0.255, 0.092, { segs = 32, sides = 12 }):rotate(vec3(0, 0, 90)):scale(vec3(1.2, 1, 1)):move(vec3(x, 0.35, z)):mat("#0b0b0c rough=0.9")) local hub = { geo.cylinder(0.20, 0.10, { segs = 28, bevel = 0.01 }) } for i = 0, 5 do table.insert(hub, geo.box(0.07, 0.13, 0.16, { bevel = 0.01 }):move(vec3(0, 0, 0.10)):rotate(vec3(0, i * 60, 0))) end table.insert(l, geo.merge(hub):rotate(vec3(0, 0, 90)):move(vec3(x, 0.35, z)):mat("#6c7078 metal=1 rough=0.35")) end end
+	local on = not p.wreck table.insert(l, geo.box(1.62, 0.035, 0.03, { bevel = 0.008 }):move(vec3(0, 0.74, -2.245)):mat(if on then "#dff2ff glow=6" else "#30353a rough=0.2")) table.insert(l, geo.box(1.66, 0.045, 0.03, { bevel = 0.008 }):move(vec3(0, 0.78, 2.245)):mat(if on then "#ff1b22 glow=5" else "#3a0b0d rough=0.2")) table.insert(l, geo.box(1.78, 0.14, 0.10, { bevel = 0.02 }):move(vec3(0, 0.36, -2.18)):mat("#141518 rough=0.6")) table.insert(l, geo.box(1.78, 0.14, 0.10, { bevel = 0.02 }):move(vec3(0, 0.36, 2.18)):mat("#141518 rough=0.6"))
+	return geo.merge(l) end }

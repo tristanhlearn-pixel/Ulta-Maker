@@ -1,0 +1,1 @@
+return { rate = 9, life = { 1.8, 3.4 }, speed = { 0.7, 1.5 }, spread = 12, drag = 0.4, size = { 0.35, 0.7 }, scale = { 0.5, 2.8 }, spin = { -25, 25 }, turbulence = { strength = 0.7, scale = 1.4 }, sprite = "smoke", lit = true, color = "#aebbd0", alpha = { { 0, 0 }, { 0.2, 0.22 }, { 1, 0 } }, soft = 0.6 }

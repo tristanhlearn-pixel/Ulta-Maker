@@ -1,0 +1,1 @@
+return { texture = "neon_8", size = 1, rough = 0.4, uniforms = { tint = "#ff3a78", power = 5.0, bad = 0.0 }, surface = [[ let fl = 1.0 - bad * step(0.72, hash11(floor(time * 14.0))) * step(0.3, sin(time * 0.9)); let m = max(s.emissive.x, 0.0); s.emissive = (tint * min(m, 1.0) + vec3<f32>(0.55) * smoothstep(0.8, 1.0, m)) * power * fl; ]] }

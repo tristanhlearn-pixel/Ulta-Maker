@@ -489,7 +489,10 @@ function world.rigs.top(target, o)
 	o = o or {}
 	local at = target.worldPos
 	return function(c, dt)
-		at = at + (target.worldPos + (o.lead or zero) - at) * (1 - math.exp(-(o.smooth or 8) * dt))
+		local want = target.worldPos + (o.lead or zero)
+		-- `look` shifts the view toward the cursor, showing more of what is being aimed at.
+		if o.look then local p = input.cursorOn(target.worldPos.y) if p then local d = (p - target.worldPos):flat() local far = o.lookMax or 6 want += d:unit() * math.min(d:length() * o.look, far) end end
+		at = at + (want - at) * (1 - math.exp(-(o.smooth or 8) * dt))
 		local q = quat(vec3(-(o.angle or 60), o.yaw or 0, 0))
 		c.pos = at - q.forward * (o.distance or 16)
 		c.quat = q
@@ -734,14 +737,14 @@ end
 -- A box of haze that shows light shafts: {center, size, density, color}.
 function world.fogBox(t) return wrap(E.fogBox(t), "fog") end
 -- Bakes bounced light and reflections for everything fixed in place. Call it last in a scene's build.
-function world.bakeLight(t) return E.bakeLight(t) end
+function world.bakeLight(t) t = table.clone(t) t.scene = t.scene or world._scene return E.bakeLight(t) end
 -- A ribbon that follows an entity: {width=, endWidth=, life=, color=, material=, offset=, normal=}.
 function world.trail(e, o) return wrap(E.trail(e.id, o or {}), "trail") end
 
 -- Swaps an entity for physical chunks of its own shape.
 function world.shatter(e, o)
 	o = o or {}
-	local g = o.geo or world.modelGeo(o.model or e.name, o.params)
+	local g = o.geo or (if o.model then world.modelGeo(o.model, o.params) else E.entityGeo(e.id))
 	local pos, q, sc = e.worldPos, e.worldQuat, e.scale
 	local vel = e.vel
 	local parts = g:clone():scale(sc):fracture({ pieces = o.pieces or 14, seed = o.seed or 1, inner = o.inner or "", focus = o.at and e:toLocal(o.at) })

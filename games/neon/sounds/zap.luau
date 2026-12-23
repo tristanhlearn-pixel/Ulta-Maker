@@ -1,0 +1,1 @@
+return { range = 50, layers = { { wave = "square", freq = { 1400, 300 }, length = 0.10, decay = 0.03, volume = 0.3, lowpass = 5000, fm = { 3, 0 }, fmRatio = 2.3 }, { wave = "noise", length = 0.07, decay = 0.02, volume = 0.4, highpass = 2200 } } }

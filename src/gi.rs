@@ -20,6 +20,8 @@ pub struct Area {
 }
 
 pub struct Settings {
+    /// Names the cache file, so a new bake replaces this scene's old one.
+    pub scene: String,
     pub volumes: Vec<Area>,
     pub probes: Vec<Area>,
     pub samples: u32,
@@ -304,7 +306,7 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
     4u32.hash(&mut h); // format version
     let key = h.finish();
     let dir = w.resource::<Game>().dir.join("baked");
-    let file = dir.join(format!("gi-{key:016x}.bin"));
+    let file = dir.join(format!("{}-{key:016x}.bin", s.scene));
     let start = std::time::Instant::now();
     let (tris, lights) = (geo.tri_count(), lamps.len());
     let blob = match std::fs::read(&file) {
@@ -320,8 +322,12 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
             for a in &s.volumes { let (d, v) = bake_volume(&sc, a, s.samples, s.bounces); b.extend([d.x, d.y, d.z].iter().flat_map(|x| x.to_le_bytes())); b.extend(v); }
             for a in &s.probes { b.extend(bake_probe(&sc, a, s.probe_size as usize, (s.samples / 4).max(8))); }
             let _ = std::fs::create_dir_all(&dir);
-            // One bake per scene state; older ones for this game are stale.
-            for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() { if f.file_name().to_string_lossy().starts_with("gi-") && f.metadata().is_ok_and(|m| m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 86_400))) { let _ = std::fs::remove_file(f.path()); } }
+            for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let n = f.file_name().to_string_lossy().into_owned();
+                // Exactly `<scene>-<16 hex digits>.bin`, which only this function writes.
+                let ours = n.strip_prefix(&format!("{}-", s.scene)).and_then(|r| r.strip_suffix(".bin")).is_some_and(|h| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit()));
+                if ours { let _ = std::fs::remove_file(f.path()); }
+            }
             std::fs::write(&file, &b).map_err(|e| format!("could not save the bake: {e}"))?;
             b
         }

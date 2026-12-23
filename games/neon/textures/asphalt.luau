@@ -1,0 +1,4 @@
+return { size = 2048, relief = 0.012, code = [[
+	let big = tfbm(uv, 2.0, 6); let mid = tfbm(uv + 0.3, 8.0, 6); let a = tcells(uv, 110.0); let b = tcells(uv + 0.4, 60.0); let w = vec2<f32>(tfbm(uv, 5.0, 5), tfbm(uv + 0.5, 5.0, 5)) * 0.12; let ck = tcells(uv + w, 4.0); let crack = smoothstep(0.018, 0.0, ck.y) * smoothstep(-0.1, 0.2, big);
+	let patch_ = smoothstep(0.02, 0.03, tfbm(uv + 0.7, 3.0, 3) - 0.16); let st = smoothstep(0.45, 0.15, a.x) * step(0.25, a.z); s.height = sat(0.5 + st * 0.18 + big * 0.22 + mid * 0.08 - crack * 0.4 + patch_ * 0.06);
+	var c = mix(vec3<f32>(0.030, 0.031, 0.034), vec3<f32>(0.075, 0.074, 0.074), sat(0.4 + mid + a.w * 0.5 * st)); c = mix(c, vec3<f32>(0.020), patch_ * 0.6); c = mix(c, vec3<f32>(0.008), crack); s.albedo = c; s.rough = sat(0.82 + mid * 0.15 - patch_ * 0.1); s.ao = 1.0 - crack * 0.6; ]] }

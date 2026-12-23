@@ -1,0 +1,1 @@
+return { reverb = 0.3, layers = { { wave = "triangle", freq = 660, length = 0.2, decay = 0.07, volume = 0.4 }, { wave = "triangle", delay = 0.07, freq = 990, length = 0.4, decay = 0.14, volume = 0.4 } } }

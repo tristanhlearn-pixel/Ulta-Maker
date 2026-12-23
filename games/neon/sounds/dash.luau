@@ -1,0 +1,1 @@
+return { layers = { { wave = "noise", length = 0.28, attack = 0.02, decay = 0.09, volume = 0.6, lowpass = { 700, 6000 }, highpass = 300 }, { wave = "sine", freq = { 220, 620 }, length = 0.2, decay = 0.07, volume = 0.3 } } }

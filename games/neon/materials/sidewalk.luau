@@ -1,0 +1,1 @@
+return { texture = "sidewalk", size = 3, rough = 0.75, surface = [[ let g = fbm2(c.wpos.xz * 0.3, 5) * 0.5 + 0.5; let d = smoothstep(0.35, 0.6, g); s.albedo *= 1.0 - d * 0.5; s.rough = mix(s.rough, 0.12, d); ]] }

@@ -1,0 +1,1 @@
+return { model = "brute", scale = 1.75, body = { type = "character", shape = { type = "capsule", radius = 0.55, height = 1.8, at = vec3(0, 0.9, 0) } }, tags = { "foe" }, light = { color = "#ff5a1f", intensity = 3, range = 9 }, script = "brute" }

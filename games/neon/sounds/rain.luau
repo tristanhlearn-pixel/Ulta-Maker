@@ -1,0 +1,1 @@
+return { loop = true, layers = { { wave = "pink", length = 6, attack = 0.4, release = 0.4, decay = 90, volume = 0.35, highpass = 700, lowpass = 7500 }, { wave = "crackle", length = 6, attack = 0.4, release = 0.4, decay = 90, volume = 0.30, highpass = 2400 } } }

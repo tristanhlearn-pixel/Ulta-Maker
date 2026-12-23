@@ -1,0 +1,1 @@
+return { layers = { { rate = 160, duration = 0.17, life = { 0.15, 0.35 }, speed = { 0, 0.6 }, shape = { type = "sphere", radius = 0.45 }, size = { 0.05, 0.12 }, sprite = "soft", blend = "add", glow = 5, color = { "#9ff1ff", "#1d7dff" }, alpha = { 0.8, 0 } } }, light = { color = "#4fd0ff", intensity = 3, range = 6, fade = 0.2 } }

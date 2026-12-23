@@ -52,6 +52,8 @@ Convincing effects layer a flash, a body, sparks, lingering smoke and a light. J
 
 ## Screen effects
 ```lua run
+local wall = world.spawn({ name = "any name", model = geo.box(2, 2, 0.2), material = "#c0b8a8", pos = vec3(0, 1, 0) })
+assert(#world.shatter(wall, { pieces = 8, at = vec3(0, 1, 0.1), power = 3 }) >= 4)
 world.post("scan", { stage = "final", uniforms = { amount = 0.2 }, code = [[ color *= 1.0 - amount * (0.5 + 0.5 * sin(px.y * 1.5)); ]] })
 world.postSet("scan", "amount", 0.05)
 world.post("scan", nil)

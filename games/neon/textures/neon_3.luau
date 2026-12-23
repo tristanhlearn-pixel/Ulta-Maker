@@ -1,0 +1,2 @@
+return { size = { 1024, 320 }, clamp = true, text = { label = { text = "BAR", res = { 1024, 320 }, size = 0.72 } }, code = [[
+	var glow = 0.0; for (var k = 0; k < 24; k++) { let a = f32(k) * 2.399; let r = sqrt(f32(k) / 24.0) * 0.05; glow += label(uv + vec2<f32>(cos(a) * 0.32, sin(a)) * r).x / 24.0; } let t = label(uv).x; let e = min(min(uv.x * 3.2, (1.0 - uv.x) * 3.2), min(uv.y, 1.0 - uv.y)); let fr = smoothstep(0.018, 0.0, abs(e - 0.055)); s.albedo = vec3<f32>(0.012); s.rough = 0.35; s.emissive = vec3<f32>(max(t, fr) + glow * 0.22); s.height = 0.5; ]] }

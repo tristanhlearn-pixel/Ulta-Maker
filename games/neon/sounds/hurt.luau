@@ -1,0 +1,1 @@
+return { layers = { { wave = "saw", freq = { 260, 70 }, length = 0.25, decay = 0.08, volume = 0.6, crush = 6, lowpass = 3000 }, { wave = "noise", length = 0.12, decay = 0.04, volume = 0.5, lowpass = 2600 } } }

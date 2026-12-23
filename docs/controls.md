@@ -11,7 +11,7 @@ Set `world.camera.rig` to a ready-made rig or your own `function(cam, dt)`; it r
 local e = world.spawn({ name = "t", model = geo.box(1, 1, 1) })
 world.camera.rig = world.rigs.first(e, { height = 1.65 })             -- also turns the entity
 world.camera.rig = world.rigs.third(e, { distance = 5, height = 1.6, shoulder = 0.5, pitch = -12 })
-world.camera.rig = world.rigs.top(e, { distance = 18, angle = 60, yaw = 0 })
+world.camera.rig = world.rigs.top(e, { distance = 18, angle = 60, yaw = 0, look = 0.3 })   -- look: lean toward the cursor
 world.camera.rig = world.rigs.side(e, { distance = 14 })
 world.camera.rig = world.rigs.orbit(vec3(0, 1, 0), { distance = 9, speed = 15 })
 world.camera.rig = world.rigs.path({ { pos = vec3(0, 2, 9), look = vec3(0, 1, 0) }, { pos = vec3(9, 3, 0), look = vec3(0, 1, 0), time = 3 } }, function() end)

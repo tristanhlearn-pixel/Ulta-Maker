@@ -1,0 +1,1 @@
+return { model = "human", params = { detail = 0.018, shirt = "#1b1e26", pants = "#14161b", boots = "#0b0c0e", hair = "#d9e4ee", skin = "#c79273", vest = "#23b7d9" }, body = { type = "character", shape = { type = "capsule", radius = 0.34, height = 1.8, at = vec3(0, 0.9, 0) } }, tags = { "player" }, script = "hero" }

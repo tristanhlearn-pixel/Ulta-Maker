@@ -654,6 +654,16 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         if let Some(s) = &m.skeleton { t.set("bones", s.names.clone())?; }
         Ok(t)
     }));
+    // The mesh an entity shows right now, with any swapped materials.
+    f!("entityGeo", |_, i: f64| with(|w| {
+        let e = ent(w, i)?;
+        let Some(m) = w.get::<ModelRef>(e).map(|m| m.model.clone()) else { return err("this entity has no model") };
+        let mut g = (*m.geo).clone();
+        for p in parts(w, e) {
+            if let (Some(a), Some(b)) = (w.get::<Slot>(p), w.get::<Shown>(p)) && let Some(n) = g.mats.iter_mut().find(|n| **n == a.0) { *n = b.0.clone(); }
+        }
+        Ok(super::geo_api::G(g))
+    }));
     f!("modelGeo", |lua, (id, params): (String, Option<LuaTable>)| with(|w| Ok(super::geo_api::G((*assets::model(w, lua, &id, params)?.geo).clone()))));
     f!("setMaterial", |lua, (i, m): (f64, LuaValue)| with(|w| {
         let e = ent(w, i)?;
@@ -736,7 +746,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     f!("bakeLight", |_, t: LuaTable| with(|w| {
         let o = Opts::new(Some(t), "bakeLight");
         let areas = |k: &str, cell: f32| -> LuaResult<Vec<crate::gi::Area>> { o.get::<LuaTable>(k)?.map(|t| t.sequence_values::<LuaTable>().map(|a| { let a = Opts::new(Some(a?), format!("bakeLight {k}")); let r = crate::gi::Area { center: a.v3("center", Vec3::ZERO)?, size: a.v3("size", Vec3::splat(10.0))?.max(Vec3::splat(0.1)), cell: a.f("cell", cell)?.max(0.1) }; a.finish()?; Ok(r) }).collect()).unwrap_or(Ok(vec![])) };
-        let s = crate::gi::Settings { volumes: areas("volumes", 1.0)?, probes: areas("probes", 1.0)?, samples: o.u("samples", 512)?.clamp(16, 8192), bounces: o.u("bounces", 3)?.min(12), probe_size: o.u("probeSize", 64)?.clamp(8, 512).next_power_of_two(), boost: o.f("boost", 1.0)? };
+        let scene: String = o.text("scene")?.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+        let s = crate::gi::Settings { scene: if scene.is_empty() { "scene".into() } else { scene }, volumes: areas("volumes", 1.0)?, probes: areas("probes", 1.0)?, samples: o.u("samples", 512)?.clamp(16, 8192), bounces: o.u("bounces", 3)?.min(12), probe_size: o.u("probeSize", 64)?.clamp(8, 512).next_power_of_two(), boost: o.f("boost", 1.0)? };
         o.finish()?;
         if s.volumes.is_empty() && s.probes.is_empty() { return err("bakeLight: give `volumes` and/or `probes`, each a list of {center, size}"); }
         crate::gi::bake(w, &s).map_err(LuaError::runtime)
