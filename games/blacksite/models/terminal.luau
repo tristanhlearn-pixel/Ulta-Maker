@@ -1,0 +1,5 @@
+-- Field server case with a lit screen: the objective.
+return { params = {}, masks = true, shape = "box", build = function() local function b(w, h, d, x, y, z, v) return geo.box(w, h, d, { bevel = v or 0.006 }):move(vec3(x, y, z)) end
+	local g = { b(1.3, 0.05, 0.7, 0, 0.78, 0) } for _, x in { -0.58, 0.58 } do for _, z in { -0.28, 0.28 } do table.insert(g, b(0.05, 0.78, 0.05, x, 0.39, z)) end end local rack = { b(0.52, 0.42, 0.50, -0.30, 1.02, 0, 0.012) } for i = 0, 5 do table.insert(rack, b(0.46, 0.050, 0.012, -0.30, 0.86 + i * 0.062, 0.252, 0.003)) end for _, x in { -0.55, -0.05 } do table.insert(rack, b(0.02, 0.10, 0.03, x, 1.02, 0.262, 0.004)) end
+	local lid = b(0.46, 0.32, 0.03, 0.34, 0.98, -0.14, 0.008) local base = b(0.46, 0.035, 0.32, 0.34, 0.825, 0.04, 0.008)
+	return geo.merge({ geo.merge(g):mat("painted_steel"), (geo.merge(rack) + lid + base):mat("polymer"):color("#3a3d33"), geo.plane(0.40, 0.26):rotate(vec3(90, 0, 0)):uv("fit"):move(vec3(0.34, 0.985, -0.123)):mat("screen") }) end }

@@ -269,6 +269,7 @@ impl MatSpec {
             self.reflectance, self.clearcoat, self.clearcoat_rough, self.transmission, self.subsurface, self.thickness
         );
         TEMPLATE
+            .replace("const WHITE_NITS: f32 = 0.0;//@WHITE", &format!("const WHITE_NITS: f32 = {:?};", crate::env::white()))
             .replace("//@SAMPLERS", &samplers)
             .replace("//@NOISE", NOISE)
             .replace("//@FUNCTIONS", &self.functions)

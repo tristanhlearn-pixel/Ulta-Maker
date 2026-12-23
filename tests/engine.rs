@@ -120,6 +120,10 @@ fn physics_input_and_playtests() {
         {"wait": 1.2}, {"expect": "math.abs(world.find('player').pos.y) < 0.05"},
         {"expect": "math.abs(world.find('crate').pos.y - 0.5) < 0.05"}, {"look": [90, 0], "for": 0.3}, {"expect": "math.abs(world.camera.yaw - 90) < 2"}
     ]}));
+    // Values reach the part that has them, whatever the order of parts, and a scene change asked for
+    // by a script happens at the end of the frame with its own time budget.
+    e.ok("exec", json!({"code": "world.material('m1', {uniforms={heat=0}, surface='s.albedo *= 1.0 + heat;'}) for _, order in {{'m1', '#fff'}, {'#fff', 'm1'}} do local q = world.spawn({name='two', model=geo.box(1,1,1):mat(order[1]) + geo.sphere(1):mat(order[2])}) q:set('heat', 1) end"}));
+    e.ok("play", json!({"steps": [{"exec": "world.after(0.05, function() world.reached = true world.load('main') world.after(0, function() end) end)"}, {"wait": 0.3}, {"expect": "world.reached and world.scene() == 'main' and #world.all('player') == 1"}]}));
     // The same input gives the same result.
     let run = |e: &mut Engine| e.ok("play", json!({"steps": [{"hold": "W", "for": 0.7}, {"hold": "D", "for": 0.4}, {"log": "world.find('player').pos"}]}))["text"].as_str().unwrap().lines().next().unwrap().to_string();
     assert_eq!(run(&mut e), run(&mut e));

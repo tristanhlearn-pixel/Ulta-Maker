@@ -74,7 +74,7 @@ return {
 		self.reloading = true self.alert = 3
 		world.run(function()
 			local gun, arms = self.gun, self.arms local mag, left, hand = gun:part("mag"), arms:part("left"), arms:part("magHand") local dry = self.ammo == 0
-			self.pose = { pos = vec3(0.070, -0.090, -0.225), rot = vec3(17, 12, 26) }
+			self.pose = { pos = vec3(0.095, -0.030, -0.275), rot = vec3(24, 34, -20) }
 			world.tween(left, { pos = vec3(-0.05, -0.16, 0.16) }, 0.26, "in") wait(0.27) left.visible = false hand.visible = true hand.pos = vec3(-0.10, -0.14, 0.05)
 			world.tween(hand, { pos = vec3(0, 0, 0) }, 0.18, "out") wait(0.19) world.sound("mag_out", { volume = 0.7 }) self.kickRot:push(vec3(-26, 0, 18))
 			world.tween(mag, { pos = vec3(-0.03, -0.30, 0.07), rot = vec3(16, 0, 10) }, 0.24, "in") world.tween(hand, { pos = vec3(-0.03, -0.30, 0.07), rot = vec3(16, 0, 10) }, 0.24, "in") wait(0.42)

@@ -1,10 +1,8 @@
--- A stage for judging the first-person view on its own.
-return { env = { sunElevation = 35, sunAzimuth = 120, clouds = 0.5 }, build = function(world)
-	world.spawn({ name = "wall", model = geo.box(12, 5, 0.4), pos = vec3(0, 2, -7), material = "concrete" })
-	world.spawn({ name = "floor", model = geo.box(12, 0.4, 16), pos = vec3(0, -0.2, 0), material = "floor" })
-	world.camera.pos = vec3(0, 1.65, 2)
-	local gun = world.spawn({ name = "gun", model = "rifle", parent = world.camera, pos = vec3(0.075, -0.125, -0.250), rot = vec3(0, 0, 0) })
-	local arms = world.spawn({ name = "arms", model = "fp_arms", parent = gun })
-	arms:part("magHand").visible = false
-	world.camera.lens({ fov = 62, near = 0.02 })
+-- A small range for judging weapon handling on its own.
+local look = require("look")
+return { env = { sunElevation = 24, sunAzimuth = 60, sunColor = "#ffcf9e", clouds = 0.5, fog = 0.01, fogColor = "#b9c2c8", exposure = 0.7, aa = "fxaa", ambient = 1.1 }, build = function(world)
+	look.bodycam()
+	world.spawn({ name = "berm", model = geo.box(14, 5, 0.6), pos = vec3(0, 2.4, -14), material = "concrete", body = "static", tags = { "concrete" } })
+	world.spawn({ name = "floor", model = geo.box(16, 0.4, 32), pos = vec3(0, -0.2, 0), material = "ash", body = "static" })
+	world.spawn("player", { name = "player", pos = vec3(0, 0.05, 2) })
 end }

@@ -682,7 +682,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let u = users.iter().position(|n| *n == name);
             names.extend(users);
             mat::edit(w, &m, |_, q| {
-                hit = true;
+                // Parts whose material lacks the value are left alone.
+                hit |= u.is_some() || matches!(name.as_str(), "color" | "alpha" | "rough" | "metal" | "emissive" | "wind");
                 match (name.as_str(), u) {
                     (_, Some(k)) => q.user[k] = val,
                     ("color", _) => q.base = val.truncate().extend(q.base.w),
@@ -691,7 +692,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     ("metal", _) => q.surf.y = val.x,
                     ("emissive", _) => q.emissive = val.truncate().extend(q.emissive.w),
                     ("wind", _) => q.emissive.w = val.x,
-                    _ => hit = false,
+                    _ => {}
                 }
             });
         }

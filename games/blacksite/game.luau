@@ -1,1 +1,1 @@
-return { title = "BLACKSITE", start = "main", input = { light = { "F", "PadUp" }, lean = { "Q" }, melee = { "V" } } }
+return { title = "BLACKSITE", start = "forest", input = { light = { "T", "PadUp" }, melee = { "V" }, use = { "F", "PadX" } } }

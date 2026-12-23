@@ -1,0 +1,3 @@
+return { size = { 1024, 640 }, relief = 0.004, clamp = true, text = { big = { text = "SITE 9", res = { 1024, 640 }, size = 0.30 }, small = { text = "RESTRICTED\n\n\n\nLETHAL FORCE AUTHORISED", res = { 1024, 640 }, size = 0.105 } }, code = [[
+	let n = tfbm(uv, 24.0, 5); let chip = smoothstep(0.22, 0.27, tfbm(uv + 0.3, 6.0, 7) + n * 0.2); let bd = step(0.03, min(min(uv.x, 1.0 - uv.x) * 1.6, min(uv.y, 1.0 - uv.y))) ; let ink = max(big(uv).x, small(uv).x); var c = mix(vec3<f32>(0.42, 0.06, 0.04), vec3<f32>(0.66, 0.65, 0.60), bd); c = mix(c, vec3<f32>(0.42, 0.06, 0.04), ink * bd);
+	c *= 0.75 + n * 0.4; c = mix(c, vec3<f32>(0.10, 0.045, 0.022), chip); s.albedo = c; s.rough = mix(0.5, 0.95, chip); s.height = 0.6 - chip * 0.4; ]] }

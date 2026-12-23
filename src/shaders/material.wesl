@@ -216,6 +216,7 @@ fn vertex(v_in: Vertex) -> VertexOutput {
     return out;
 }
 
+const WHITE_NITS: f32 = 0.0;//@WHITE
 struct MapSet { albedo: vec4<f32>, nh: vec4<f32>, orm: vec4<f32>, emissive: vec4<f32> };
 
 fn fetch(uv: vec2<f32>, flags: u32) -> MapSet {
@@ -402,6 +403,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = s.rough;
     pbr.material.metallic = s.metal;
     pbr.material.reflectance = vec3<f32>(s.reflectance);
+    // Script units to nits: 1 reaches display white at the default exposure.
+    s.emissive *= WHITE_NITS;
     pbr.material.emissive = vec4<f32>(s.emissive, 1.0);
     pbr.material.clearcoat = s.clearcoat;
     pbr.material.clearcoat_perceptual_roughness = s.clearcoatRough;

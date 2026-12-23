@@ -773,7 +773,10 @@ function world.clear()
 end
 function world.emitClear() end
 -- Loads scenes/<name>.luau: a function(world), or a table { env = {...}, build = function(world) end, entities = {...} }.
+-- Called from a running script it takes effect at the end of the frame.
+local inFrame, nextScene = false, nil
 function world.load(name)
+	if inFrame then nextScene = name return end
 	world.clear()
 	world._scene = name
 	local s = E.load("scenes", name)
@@ -865,4 +868,6 @@ end
 world.dt, world.time, world.frame = 0, 0, 0
 _G.world = world
 _G.input = input
-return { tick = tick, fixed = fixed, contact = contact, anim = anim }
+local function hook(f) return function(...) inFrame = true local ok, e = pcall(f, ...) inFrame = false if not ok then error(e, 0) end end end
+local function pending() local n = nextScene nextScene = nil if n then world.load(n) end end
+return { tick = hook(tick), fixed = hook(fixed), contact = hook(contact), anim = hook(anim), pending = pending }

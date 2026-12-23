@@ -1,7 +1,7 @@
 -- Inside: entry tunnel, ward corridor, then the machine hall with low sun through broken factory windows.
-local K, look = require("kit"), require("look")
+local K, look, hud = require("kit"), require("look"), require("hud")
 return {
-	env = { sky = "painted", top = "#8fa3b3", horizon = "#e6e2da", ground = "#5d5a55", clouds = 0.35, sunElevation = 29, sunAzimuth = 82, sun = 1.5, sunColor = "#ffd2a0", sunSoftness = 0.6, ambient = 1.0, shadowDistance = 70, cascades = 3, exposure = 1.5, contrast = 1.12, fog = 0.004, fogColor = "#8d9296", fogSun = 0.2, bloom = 0.2, ao = 1, aa = "taa", chroma = 0, vignette = 0, grain = 0 },
+	env = { sky = "painted", top = "#8fa3b3", horizon = "#e6e2da", ground = "#5d5a55", clouds = 0.35, sunElevation = 29, sunAzimuth = 82, sun = 1.5, sunColor = "#ffd2a0", sunSoftness = 0.6, ambient = 1.0, shadowDistance = 70, cascades = 3, exposure = 2.75, contrast = 1.04, fog = 0.004, fogColor = "#8d9296", fogSun = 0.2, bloom = 0.2, ao = 1, aa = "taa", chroma = 0, vignette = 0, grain = 0 },
 	build = function(world)
 		look.bodycam({ bulge = 0.17, sat = 0.80 })
 		local r = rng(5) local V = vec3
@@ -46,8 +46,22 @@ return {
 		-- Practical lights still running off the emergency circuit.
 		for i, q in { { 0, 3.0, -3, true }, { 0, 3.0, -10, false }, { 0, 3.2, -24, false }, { 0, 3.2, -38, true } } do local l = world.spawn("lamp_cage", { name = "lamp", params = { on = q[4] }, pos = V(q[1], q[2], q[3]) }) if q[4] then l:light({ color = "#ffc888", intensity = 2.4, range = 11, radius = 0.05, shadows = true }) end end
 		world.spawn({ name = "exit glow", pos = V(3, 2.6, -79.4), light = { color = "#a8c8ff", intensity = 9, range = 14, shadows = false } })
-		world.fogBox({ center = V(0, 5.5, -60), size = V(22, 11, 36), density = 0.055, light = 1.0 }) world.fogBox({ center = V(4.9, 1.6, -28), size = V(6.2, 3.2, 28), density = 0.07 })
-		print(world.bakeLight({ samples = 384, volumes = { { center = V(0, 1.5, -6), size = V(3.6, 3, 16), cell = 0.6 }, { center = V(3.1, 1.6, -28), size = V(9.8, 3.2, 28), cell = 0.55 }, { center = V(0, 5.5, -60), size = V(22, 11, 36), cell = 1.0 } }, probes = { { center = V(0, 1.6, -6), size = V(3.6, 3, 16) }, { center = V(0, 1.7, -28), size = V(3.6, 3.2, 28) }, { center = V(4.9, 1.7, -28), size = V(6.2, 3.2, 28) }, { center = V(0, 4, -52), size = V(22, 11, 18) }, { center = V(0, 4, -69), size = V(22, 11, 18) } } }))
-		world.spawn("player", { name = "player", pos = V(0, 0.05, 0.5) })
+		world.fogBox({ center = V(0, 5.5, -60), size = V(22, 11, 36), density = 0.030, light = 1.0 }) world.fogBox({ center = V(4.9, 1.6, -28), size = V(6.2, 3.2, 28), density = 0.035 })
+		print(world.bakeLight({ samples = 384, boost = 1.9, volumes = { { center = V(0, 1.5, -6), size = V(3.6, 3, 16), cell = 0.6 }, { center = V(3.1, 1.6, -28), size = V(9.8, 3.2, 28), cell = 0.55 }, { center = V(0, 5.5, -60), size = V(22, 11, 36), cell = 1.0 } }, probes = { { center = V(0, 1.6, -6), size = V(3.6, 3, 16) }, { center = V(0, 1.7, -28), size = V(3.6, 3.2, 28) }, { center = V(4.9, 1.7, -28), size = V(6.2, 3.2, 28) }, { center = V(0, 4, -52), size = V(22, 11, 18) }, { center = V(0, 4, -69), size = V(22, 11, 18) } } }))
+		-- Final room behind the hall.
+		K.slab(V(3, -0.15, -82), V(9, 0.3, 8), "floor") K.slab(V(3, 3.6, -82), V(9, 0.3, 8), "plaster", "roof") K.wall(V(-1.4, 0, -78), V(-1.4, 0, -86), { h = 3.5, mat = "plaster" }) K.wall(V(7.4, 0, -86), V(7.4, 0, -78), { h = 3.5, mat = "plaster" }) K.wall(V(-1.4, 0, -86), V(7.4, 0, -86), { h = 3.5, mat = "plaster" })
+		local box = world.spawn("terminal", { name = "terminal", pos = V(3, 0.01, -84.6), body = "static", tags = { "metal" }, light = { color = "#8ff0c4", intensity = 0.5, range = 5 } })
+		local player = world.spawn("player", { name = "player", pos = V(0, 0.05, 0.5) })
+		local w = 0 for i, q in { { 0.6, -31, 180 }, { 5.0, -24.5, 90 }, { -4.2, -55, 180 }, { 3.2, -59.2, 180 }, { 8.2, -66, 200 }, { -3.2, -70, 180 }, { 1.2, -75.5, 180 } } do world.spawn("hostile", { name = "hostile" .. i, params = { seed = 3 + i }, pos = V(q[1], 0.05, q[2]), rot = V(0, q[3], 0), scripts = { hostile = { skill = 0.45 + i * 0.04, sight = 40 } } }) end
+		world.sound("hall_air", { loop = true, volume = 0.6, fade = 2 })
+		hud.start(world, { clock = 6 * 3600 + 58 * 60 }) hud.fade(1, 0, 1.8) world.after(2, function() hud.objective("Find the server") hud.say({ { "KESTREL", "We'll hold the door. Pull the drives and get out.", 3 }, { "WREN", "Watch your corners in there, three-one.", 2.6 } }) end)
+		-- Hold the use key at the terminal to copy the drives, then the mission is complete.
+		local held = 0 world.onUpdate(function()
+			if box.done then return false end local near = player.pos:dist(box.pos) < 2.0
+			if near and not box.hint then box.hint = true hud.objective("Hold F to pull the drives") end
+			held = if near and input.down("use") then held + world.dt else math.max(0, held - world.dt) box:set("done", clamp(held / 3, 0, 1))
+			if held >= 3 then box.done = true hud.objective("Drives secured") hud.say({ { "KESTREL", "That's it. That's everything they buried here.", 3.2 }, { "WREN", "Bird is two minutes out. Good work, three-one.", 3 } }) world.after(6, function() hud.fade(0, 1, 2.5, function() hud.card("SITE 9  -  SECURED") world.emit("won") end) end) end
+		end)
+		world.on("down", function() world.after(2.6, function() hud.fade(0, 1, 1.4, function() world.load("facility") end) end) end)
 	end,
 }

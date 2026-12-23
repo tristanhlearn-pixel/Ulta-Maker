@@ -64,6 +64,7 @@ pub struct Vm {
     fixed: LuaFunction,
     contact: LuaFunction,
     anim: LuaFunction,
+    pending: LuaFunction,
 }
 
 #[derive(Resource, Clone)]
@@ -210,7 +211,7 @@ fn new_vm(world: &mut World) -> LuaResult<Vm> {
     geo_api::register(&lua)?;
     world_api::register(&lua)?;
     let hooks: LuaTable = enter(world, || lua.load(include_str!("prelude.luau")).set_name("=prelude.luau").eval())?;
-    Ok(Vm { tick: hooks.get("tick")?, fixed: hooks.get("fixed")?, contact: hooks.get("contact")?, anim: hooks.get("anim")?, lua })
+    Ok(Vm { tick: hooks.get("tick")?, fixed: hooks.get("fixed")?, contact: hooks.get("contact")?, anim: hooks.get("anim")?, pending: hooks.get("pending")?, lua })
 }
 
 /// Readable form of any value, for print and tool results.
@@ -330,6 +331,13 @@ fn tick(world: &mut World) {
         call(world, |v| &v.anim, "animation event", (e.to_bits() as f64, n));
     }
     call(world, |v| &v.tick, "update", dt);
+    // A scene asked for during the frame loads now, with time enough to build a large level.
+    let next = world.get_non_send::<Vm>().map(|v| v.pending.clone());
+    if let Some(f) = next {
+        if let Err(e) = limited(Duration::from_secs(600), || enter(world, || f.call::<()>(()))) {
+            crate::logs::push("error", plain(&e));
+        }
+    }
 }
 
 fn fixed(world: &mut World) {

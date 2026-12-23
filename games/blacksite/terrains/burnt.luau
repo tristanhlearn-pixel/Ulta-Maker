@@ -1,7 +1,7 @@
 return {
 	size = 1024, view = 700, detail = 0.7,
 	map = { res = 512, erosion = 0.25, height = [[ h = fbm2(p * 0.006, 5) * 16.0 + abs(p.x) * 0.02; ]] },
-	height = [[ let path = smoothstep(9.0, 2.5, abs(p.x + sin(p.y * 0.05) * 3.0)); h += fbm2(p * 0.11, 5) * mix(0.95, 0.30, path) + fbm2(p * 0.9, 3) * 0.10; ]],
+	height = [[ let path = smoothstep(9.0, 2.5, abs(p.x + sin(p.y * 0.05) * 3.0)); h += fbm2(p * 0.11, 5) * mix(0.95, 0.30, path); ]],
 	layers = { { texture = "ash_ground", size = 2.6 }, { texture = "rock_cliff", size = 7, slope = { 0.42, 0.62 }, triplanar = true, tint = "#4a4846" } },
 	scatter = {
 		{ model = "snag", params = { seed = 1 }, density = 0.022, radius = 175, collide = true, scale = { 0.75, 1.25 }, rule = [[ k = smoothstep(2.2, 5.5, abs(p.x + sin(p.y * 0.05) * 3.0)); ]] },
