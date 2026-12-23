@@ -1,0 +1,59 @@
+# Effects
+
+Particles simulated on the GPU, ribbons, and full-screen effects.
+
+## Particles
+`fx/x.luau` returns one layer, or `{ layers = {...}, light = {color, intensity, range, fade}, shake = 0.5, sound = "name" }`. Play with `world.fx("x", {pos, rot, dir, scale, parent, uniforms})`, which returns a handle: `:stop() :destroy() :move(p) :rate(k) :attract(p)`.
+
+| Key | Meaning |
+|---|---|
+| `rate`, `burst`, `duration`, `loop`, `delay`, `max` | births per second; count or `{{time, count}}`. A `rate` without `duration` runs until stopped |
+| `life speed size spin` | number or `{min, max}` |
+| `shape` | `{type="point" "sphere" "disc" "cone" "ring" "box" "line", radius, size, thickness, length, surface}`; particles leave along up (+Y) or outward |
+| `spread`, `gravity`, `drag`, `inherit` | cone half-angle; pull down or a vector; air resistance; share of the emitter's velocity |
+| `turbulence`, `attract`, `collide`, `bounce` | `{strength, scale, speed}`; `{to, strength}`; bounce off visible surfaces |
+| `color`, `alpha`, `scale` | over life: one value, `{a, b, c}` or `{{time, value}}` |
+| `sprite` | `soft disc ring spark smoke flame star none`; or `texture` with `sheet = {cols, rows, cycles, randomStart}` |
+| `blend`, `glow`, `lit`, `soft` | `alpha add multiply premultiplied`; brightness; shaded by lights (smoke); fade near surfaces in metres |
+| `orient`, `stretch` | `camera velocity upright ground`; length by speed |
+| `mesh` | a model or Geo per particle: debris, leaves, coins |
+| `space` | `world` or `local` |
+| `uniforms init update look functions` | WGSL |
+
+`init` and `update` edit `p`: `pos vel life age size rot spin color custom`; they read `t` (0..1), `dt`, `time`, `E.world[3].xyz` (emitter position), `rand()`, `rand_dir()` and all noise functions. `look` edits `color` (rgba), `emissive`, `normal`; it reads `uv`, `q` (-1..1), `t`, `seed`, `custom`.
+
+```lua file=fx/sparks_doc.luau
+return {
+	layers = {
+		{ burst = 40, life = { 0.3, 0.8 }, speed = { 3, 9 }, spread = 50, gravity = 12, size = { 0.02, 0.05 }, sprite = "spark", stretch = 0.04, blend = "add", glow = 6, color = { "#fff3c4", "#ff7a1c" }, collide = true },
+		{ burst = 6, life = { 0.5, 1 }, speed = { 0.4, 1 }, size = { 0.2, 0.4 }, scale = { 0.5, 1.6 }, sprite = "smoke", color = "#8a8580", alpha = { 0.4, 0 } },
+	},
+	light = { color = "#ffb060", intensity = 4, range = 6, fade = 0.15 },
+}
+```
+```lua file=fx/orbit_doc.luau
+return { rate = 120, life = 2, size = 0.06, blend = "add", glow = 4, color = "#7fd8ff",
+	init = [[ p.custom = vec4<f32>(rand() * TAU, 0.6 + rand() * 0.6, 0.0, 0.0); ]],
+	update = [[ let a = p.custom.x + time * 2.0; p.pos = E.world[3].xyz + vec3<f32>(cos(a) * p.custom.y, t * 1.5, sin(a) * p.custom.y); ]] }
+```
+```lua run
+local h = world.fx("sparks_doc", { pos = vec3(0, 1, 0), dir = vec3(0, 0, 1) })
+local o = world.fx("orbit_doc", { pos = vec3(2, 0, 0) })
+o:stop()
+world.fx("explosion", { pos = vec3(0, 0, -20), scale = 1.5 })
+```
+Convincing effects layer a flash, a body, sparks, lingering smoke and a light. Judge them with `look` asset `fx/x`, `frames`, `seconds`, `distance`. Library: `explosion fire`.
+
+## Ribbons
+`world.trail(entity, {width, endWidth, life, color, material, offset, normal})`: tracers, sword arcs, tyre marks (`normal = vec3(0,1,0)`). It ends by itself when the entity is destroyed.
+
+## Destruction
+`world.shatter(entity, {pieces, at, power, inner, life})` replaces an entity with physical chunks cut from its own shape. `world.explode(pos, radius, power)` pushes bodies and calls `onExplosion`.
+
+## Screen effects
+```lua run
+world.post("scan", { stage = "final", uniforms = { amount = 0.2 }, code = [[ color *= 1.0 - amount * (0.5 + 0.5 * sin(px.y * 1.5)); ]] })
+world.postSet("scan", "amount", 0.05)
+world.post("scan", nil)
+```
+Code edits `color`; it reads `uv px size texel time`, `scene(uv)`, `depth_at(uv)` in metres, `world_at(uv)`, `normal_at(uv)`, `project(worldPos)`. `stage = "light"` runs before tone mapping. `order` sorts several. Files in `post/` load by name.

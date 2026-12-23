@@ -1,0 +1,7 @@
+# Read by Codex when this project is trusted. On Windows use command = ".\\ultra.cmd".
+[mcp_servers.ultra]
+command = "./ultra"
+args = ["mcp"]
+startup_timeout_sec = 20
+# The default of 60 s is too short for a first render or a long playtest.
+tool_timeout_sec = 900

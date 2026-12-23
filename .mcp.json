@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "ultra": { "type": "stdio", "command": "./ultra", "args": ["mcp"] }
+  }
+}

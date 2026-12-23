@@ -1,0 +1,69 @@
+# Start here
+
+A game is a folder of small Luau files. Every file returns a table; the engine finds it by folder and name.
+
+```
+games/mygame/
+  game.luau            title, first scene, input actions
+  scenes/main.luau     what is in the world
+  prefabs/ scripts/    reusable entities and behaviours
+  models/ materials/ textures/ anims/ fx/ sounds/ terrains/ post/
+  files/               png, jpg, glb, wav, mp3, ogg
+  lib/                 shared code, loaded with require("name")
+library/               the same folders, shared by all games
+```
+
+An id is the path without extension: `models/props/barrel.luau` is `"props/barrel"`. A game's file wins over a library file with the same name, so copy a library asset into the game to change it.
+
+Units: metres, seconds, degrees, kilograms. Y is up, -Z is forward, X is right. Rotations are `vec3(pitch, yaw, roll)`; yaw 90 faces -X. Colours are `"#ff8800"`, a basic name, or linear `vec3(r, g, b)`.
+
+## Work loop
+1. Write files. Any tool call picks up changes and restarts the scene.
+2. `look` at the asset alone, then in the scene. Fix what looks wrong.
+3. `play` with scripted input and `expect` checks for behaviour.
+4. `project check` before finishing: it builds every asset, used or not.
+
+Errors name the file and line. An unknown option is always an error that lists the valid ones, so guessing an option name is cheap.
+
+## A whole small game
+```lua file=game.luau
+return { title = "Doc game", start = "main", input = { boost = { "Shift", "PadB" } } }
+```
+```lua file=scenes/main.luau
+return {
+	env = { sunElevation = 40, sunAzimuth = 60, clouds = 0.4 },
+	build = function(world)
+		world.spawn({ name = "ground", model = geo.plane(80, 80), material = "#6f7f58 rough=0.95", body = "static" })
+		world.spawn("crate_doc", { name = "crate", pos = vec3(3, 2, -4), body = "dynamic" })
+		local hero = world.spawn("hero_doc", { name = "player", pos = vec3(0, 0.1, 6) })
+		world.camera.rig = world.rigs.third(hero, { distance = 5 })
+	end,
+}
+```
+```lua file=prefabs/hero_doc.luau
+return { model = "human", params = { detail = 0.024 }, body = "character", tags = { "player" }, script = "hero_doc" }
+```
+```lua file=scripts/hero_doc.luau
+return {
+	params = { speed = 4.5 },
+	update = function(self, dt)
+		local e, cam = self.entity, world.camera
+		local want = quat(vec3(0, cam.yaw or 0, 0)) * input.move()
+		local speed = if input.down("boost") then self.speed * 1.7 else self.speed
+		local grounded = e:walk(want * speed, { jump = if input.pressed("jump") and e.grounded then 7.5 else nil })
+		e.grounded = grounded
+		local m = want:length()
+		if m > 0.1 then e.rot = vec3(0, dampAngle(e.rot.y, want:yaw(), 12, dt), 0) end
+		e:blend(if not grounded then { jump = 1, idle = 0, run = 0 } else { idle = 1 - m, run = m, jump = 0 })
+	end,
+}
+```
+```lua file=models/crate_doc.luau
+return { masks = true, build = function(p)
+	local b = poly.box(1, 1, 1):select("all"):inset(0.1, { individual = true }):extrude(-0.04, { individual = true })
+	return b:select("all"):bevel(0.012):geo():mat("#8a6238 rough=0.8")
+end }
+```
+
+## Where to read next
+`world` entities, scripts, time, events · `models` · `materials` · `textures` · `animation` · `effects` particles, trails, screen effects · `terrain` big worlds · `environment` sky, light, image look · `physics` · `controls` input and cameras · `audio` · `ui` · `ai` navigation · `performance`

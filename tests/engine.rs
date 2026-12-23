@@ -1,0 +1,169 @@
+//! Runs the real engine binary the way an agent does. Needs a Vulkan, Metal or DX12 device; a
+//! software one such as lavapipe is enough.
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+struct Engine(Child, ChildStdin, BufReader<ChildStdout>);
+
+impl Engine {
+    fn new(root: &Path) -> Self {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ultra")).arg("engine").arg("--root").arg(root).env("ULTRA_MUTE", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let (i, o) = (c.stdin.take().unwrap(), BufReader::new(c.stdout.take().unwrap()));
+        Engine(c, i, o)
+    }
+    fn raw(&mut self, op: &str, args: Value) -> Value {
+        writeln!(self.1, "{}", json!({"op": op, "args": args})).unwrap();
+        let mut l = String::new();
+        self.2.read_line(&mut l).unwrap();
+        assert!(!l.is_empty(), "the engine exited during {op}");
+        serde_json::from_str(&l).unwrap()
+    }
+    /// Runs an operation that must succeed without logging errors.
+    fn ok(&mut self, op: &str, args: Value) -> Value {
+        let what = args.to_string();
+        let r = self.raw(op, args);
+        let t = r["text"].as_str().unwrap();
+        assert!(r["error"] == false && !t.contains("ERROR"), "{op} {}\n{t}", what.chars().take(400).collect::<String>());
+        r
+    }
+    fn fails(&mut self, code: &str) -> String {
+        let r = self.raw("exec", json!({"code": code}));
+        assert_eq!(r["error"], true, "should fail: {code}\n{}", r["text"]);
+        r["text"].as_str().unwrap().into()
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn repo() -> PathBuf {
+    env!("CARGO_MANIFEST_DIR").into()
+}
+
+fn copy(a: &Path, b: &Path) {
+    std::fs::create_dir_all(b).unwrap();
+    for e in std::fs::read_dir(a).unwrap().flatten() {
+        let t = b.join(e.file_name());
+        if e.path().is_dir() { copy(&e.path(), &t) } else { std::fs::copy(e.path(), t).unwrap(); }
+    }
+}
+
+/// A throwaway project with the real library.
+fn project(files: &[(String, String)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    copy(&repo().join("library"), &d.path().join("library"));
+    copy(&repo().join("templates"), &d.path().join("templates"));
+    for (p, s) in files {
+        let f = d.path().join("games/doc").join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, s).unwrap();
+    }
+    d
+}
+
+/// `(page, info string, code)` for every fenced block in the manual.
+fn samples() -> Vec<(String, String, String)> {
+    let mut v = Vec::new();
+    let mut pages: Vec<_> = std::fs::read_dir(repo().join("docs")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
+    pages.sort();
+    for p in pages {
+        let s = std::fs::read_to_string(&p).unwrap();
+        let mut cur: Option<(String, String)> = None;
+        for l in s.lines() {
+            match (&mut cur, l.strip_prefix("```")) {
+                (None, Some(i)) => cur = Some((i.into(), String::new())),
+                (Some(_), Some(_)) => { let (i, c) = cur.take().unwrap(); v.push((p.file_stem().unwrap().to_string_lossy().into(), i, c)); }
+                (Some((_, c)), None) => { c.push_str(l); c.push('\n'); }
+                _ => {}
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn every_sample_in_the_manual_works() {
+    let s = samples();
+    let files: Vec<(String, String)> = s.iter().filter_map(|(_, i, c)| Some((i.strip_prefix("lua file=")?.to_string(), c.clone()))).collect();
+    assert!(files.len() > 15);
+    let d = project(&files);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "check", "game": "doc"}));
+    for (page, _, code) in s.iter().filter(|(_, i, _)| i == "lua run") {
+        let r = e.raw("exec", json!({"code": code, "fresh": true, "run": 0.6}));
+        let t = r["text"].as_str().unwrap();
+        assert!(r["error"] == false && !t.contains("ERROR"), "sample in {page}.md failed:\n{code}\n{t}");
+    }
+    // Material and effect shaders only compile when drawn.
+    for a in ["fx/sparks_doc", "fx/orbit_doc"] {
+        e.ok("look", json!({"asset": a, "frames": 2, "size": [160, 120], "seconds": 0.5}));
+    }
+    e.ok("look", json!({"asset": "anims/sway_doc", "anim": "worm_doc", "frames": 2, "size": [160, 120]}));
+}
+
+#[test]
+fn physics_input_and_playtests() {
+    let s = samples();
+    let files: Vec<(String, String)> = s.iter().filter_map(|(_, i, c)| Some((i.strip_prefix("lua file=")?.to_string(), c.clone()))).collect();
+    let d = project(&files);
+    let mut e = Engine::new(d.path());
+    // Walks forward, jumps, and the crate falls and rests.
+    e.ok("play", json!({"game": "doc", "steps": [
+        {"wait": 0.5}, {"expect": "world.find('player').grounded"},
+        {"hold": "W", "for": 1.0}, {"expect": "world.find('player').pos.z < 2.5"},
+        {"hold": ["W", "Shift"], "for": 0.5}, {"tap": "Space"}, {"wait": 0.15}, {"expect": "world.find('player').pos.y > 0.4"},
+        {"wait": 1.2}, {"expect": "math.abs(world.find('player').pos.y) < 0.05"},
+        {"expect": "math.abs(world.find('crate').pos.y - 0.5) < 0.05"}, {"look": [90, 0], "for": 0.3}, {"expect": "math.abs(world.camera.yaw - 90) < 2"}
+    ]}));
+    // The same input gives the same result.
+    let run = |e: &mut Engine| e.ok("play", json!({"steps": [{"hold": "W", "for": 0.7}, {"hold": "D", "for": 0.4}, {"log": "world.find('player').pos"}]}))["text"].as_str().unwrap().lines().next().unwrap().to_string();
+    assert_eq!(run(&mut e), run(&mut e));
+    let r = e.raw("play", json!({"steps": [{"expect": "1 == 2"}]}));
+    assert_eq!(r["error"], true, "a failed check must be reported as an error");
+}
+
+#[test]
+fn mistakes_are_explained() {
+    let d = project(&[("game.luau".into(), "return { start = 'main' }".into()), ("scenes/main.luau".into(), "return function(world) end".into()), ("models/bad.luau".into(), "return { build = function(p)\n\treturn geo.box(1, 1, 1, { bevell = 2 })\nend }".into())]);
+    let mut e = Engine::new(d.path());
+    e.ok("exec", json!({"game": "doc", "code": "return 1"}));
+    let t = e.fails("world.spawn('bad')");
+    assert!(t.contains("models/bad.luau:2") && t.contains("Did you mean `bevel`"), "{t}");
+    assert!(e.fails("world.spawn({poss = vec3(0,0,0)})").contains("Did you mean `pos`"));
+    assert!(e.fails("world.spawn('nothing')").contains("nothing"));
+    assert!(e.fails("return geo.plane(1,1):subtract(geo.box(1,1,1))").contains("not closed"));
+    assert!(e.fails("while true do end").contains("too long"));
+    let t = e.fails("world.material('m', {surface = 's.albedo = vec3<f32>(1.0);', colour = 1})");
+    assert!(t.contains("colour"), "{t}");
+    let t = e.fails("world.post('p', {code = 'color = nope;'})");
+    assert!(t.contains("nope"), "{t}");
+    // Files outside the project are out of reach.
+    assert!(e.fails("world.texture('t', {albedo = '../../../etc/passwd'})").contains("inside the game folder"));
+    assert!(e.fails("require('../../secrets')").contains("not a valid name"));
+    assert!(e.fails("return io.open('/etc/passwd')").contains("nil"));
+    // And the engine is still fine afterwards.
+    e.ok("exec", json!({"code": "return #world.all()"}));
+}
+
+#[test]
+fn mcp_handshake_is_fast_and_complete() {
+    let t = std::time::Instant::now();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ultra")).arg("mcp").arg("--root").arg(repo()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let (mut i, mut o) = (c.stdin.take().unwrap(), BufReader::new(c.stdout.take().unwrap()));
+    let mut rpc = |v: Value| { writeln!(i, "{v}").unwrap(); let mut l = String::new(); o.read_line(&mut l).unwrap(); serde_json::from_str::<Value>(&l).unwrap() };
+    let r = rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}));
+    // Claude Code cuts instructions at 4096 characters.
+    assert!(r["result"]["instructions"].as_str().unwrap().len() < 4000);
+    let r = rpc(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 6);
+    assert!(t.elapsed().as_secs() < 5, "Codex allows ten seconds to start");
+    let r = rpc(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "docs", "arguments": {"topic": "models#sdf"}}}));
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("sdf"));
+    let _ = c.kill();
+    let _ = c.wait();
+}

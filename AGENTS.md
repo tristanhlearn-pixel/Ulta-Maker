@@ -1,0 +1,22 @@
+# Working in this repository
+
+Ultra Maker is a native Rust game engine that AI agents drive through the `ultra` MCP server. There are two kinds of work here; tell them apart first.
+
+## Making or changing a game (most requests)
+Games are Luau and WGSL text in `games/<name>/`. No Rust and no compiling.
+1. Read the manual through the `docs` tool: `start` first, then the page for each system before you use it. The same pages are in `docs/`.
+2. Create games with `project` action `new`. Edit files directly; the engine reloads them.
+3. Look at everything you make with `look`, and play it with `play`. Fix what you see. Report only what you have checked this way.
+4. Finish with `project` action `check`.
+
+Aim high: bevelled models with baked masks, layered textures, readable silhouettes, deliberate lighting, sound and feedback for every action. Reuse `library/` as a base and copy from it when a game needs its own version.
+
+Without MCP, the same tools work from a shell: `./ultra look mygame '{"asset":"models/tree"}'`, `./ultra test mygame '[{"wait":1},{"shot":"a"}]'`, `./ultra exec mygame 'return world.time'`, `./ultra check mygame`, `./ultra docs start`. Images are written to `.ultra/shots/`.
+
+## Changing the engine
+- `crates/ugeo`: geometry kernel, no engine dependency. Test with `cargo test -p ugeo`.
+- `src/script`: Luau VM, bindings and `prelude.luau`. `src/agent`: tools and MCP. `src/shaders`: WGSL and WESL templates.
+- `src/{mat,tex,fx,post,terrain,env,anim,audio,ui,nav}.rs`: one system each.
+- Bevy is pinned to 0.20; its source in `~/.cargo/registry` is the reliable reference.
+- New options go through `Opts` so typos are reported, and get a line in `docs/`. Code samples in `docs/` marked `run` or `file=` are executed by `cargo test`, so keep them working.
+- Without a GPU the first render takes 10-30 s while shaders compile on the CPU. That is normal.

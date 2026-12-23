@@ -1,0 +1,14 @@
+# Performance
+
+The engine draws on the GPU in large batches, so most scenes need no tuning. These rules matter once a world gets big.
+
+- Entities with the same model and material are drawn together. Vary with `params`, colours per instance (`e:set` makes a separate material) only where it shows.
+- Use terrain `scatter` for anything placed by the thousand. It streams, and only loads the detail each distance needs.
+- LODs are automatic. Check them with `inspect` asset `models/x`: `lods` are triangle counts, `lodDistances` where each starts. Lower `lodScale` for clutter, raise it for heroes. Give small props a `cull` distance.
+- Triangle budgets at full detail: props 500-5,000, characters 10,000-40,000, hero pieces more. SDF meshes: raise `voxel` before anything else.
+- Shadows cost most. Keep `shadows = true` on lamps to the few that matter, and `shadowDistance` no larger than needed.
+- Large smoke sprites covering the screen are expensive; prefer fewer, denser ones.
+- In scripts, avoid `world.all()` and `world.near()` for every entity every frame; use a timer (`world.every(0.2, ...)`) for decisions and `update` for motion.
+- Texture size 1024 is right for most surfaces; 2048 for terrain cliffs and hero props.
+
+Settings that trade quality for speed: `env = { aa = "fxaa", shadowSize = 1024, cascades = 2, ao = 0, contactShadows = false, bloom = 0 }`.
