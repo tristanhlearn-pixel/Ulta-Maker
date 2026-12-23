@@ -5,7 +5,7 @@ use bevy::anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening,
 use bevy::camera::{Exposure, Hdr};
 use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
-use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, FogVolume, GeneratedEnvironmentMapLight, ShadowFilteringMethod, Skybox, SunDisk, VolumetricFog, VolumetricLight, atmosphere::ScatteringMedium};
+use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, FogVolume, ShadowFilteringMethod, Skybox, SunDisk, VolumetricFog, VolumetricLight, atmosphere::ScatteringMedium};
 use bevy::pbr::{AtmosphereSettings, ContactShadows, DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceReflections};
 use bevy::post_process::{auto_exposure::AutoExposure, bloom::Bloom, dof::{DepthOfField, DepthOfFieldMode}, effect_stack::{ChromaticAberration, LensDistortion, Vignette}, motion_blur::MotionBlur};
 use bevy::prelude::*;
@@ -140,7 +140,8 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<EnvState>().insert_resource(GlobalAmbientLight::NONE).insert_resource(ClearColor(Color::BLACK)).add_systems(PostUpdate, apply.before(bevy::transform::TransformSystems::Propagate));
 }
 
-pub fn bake_sky(world: &mut World, e: &Env, n: u32) -> Result<Handle<Image>, String> {
+/// The sky as `(visible cubemap, lighting)`.
+pub fn bake_sky(world: &mut World, e: &Env, n: u32) -> Result<(Handle<Image>, EnvironmentMapLight), String> {
     let user: String = e.sky_uniforms.iter().enumerate().map(|(i, (n, _, c))| format!("    let {n} = K.user[{i}]{};\n", swizzle(*c))).collect();
     let src = include_str!("shaders/sky.wgsl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &e.sky_functions).replace("//@UNIFORMS", &user).replace("//@CODE", &e.sky_code);
     let mut k: Vec<[f32; 4]> = vec![
@@ -155,10 +156,13 @@ pub fn bake_sky(world: &mut World, e: &Env, n: u32) -> Result<Handle<Image>, Str
     ];
     k.extend((0..16).map(|i| e.sky_uniforms.get(i).map_or([0.0; 4], |u| u.1.to_array())));
     let mut out = gpu::run(world, &src, &[Bind::Uniform(bytemuck::cast_slice(&k)), Bind::Out((n * n * 6 * 8) as u64)], [n.div_ceil(8), n.div_ceil(8), 6])?;
+    let (diffuse, specular) = crate::ibl::filter(&out[0], n as usize);
     let mut im = Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 6 }, TextureDimension::D2, out.remove(0), TextureFormat::Rgba16Float, bevy::asset::RenderAssetUsages::RENDER_WORLD);
     im.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
     im.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
-    Ok(world.resource_mut::<Assets<Image>>().add(im))
+    let mut a = world.resource_mut::<Assets<Image>>();
+    let light = EnvironmentMapLight { diffuse_map: a.add(diffuse), specular_map: a.add(specular), intensity: white() * e.ambient, ..default() };
+    Ok((a.add(im), light))
 }
 
 /// Pushes the environment onto the sun, sky and camera.
@@ -204,7 +208,7 @@ fn apply(world: &mut World) {
         let old: Vec<Entity> = world.query_filtered::<Entity, With<SkyPart>>().iter(world).collect();
         old.into_iter().for_each(|x| { world.despawn(x); });
         let mut c = world.entity_mut(cam);
-        c.remove::<(Skybox, GeneratedEnvironmentMapLight, EnvironmentMapLight, AtmosphereSettings, AtmosphereEnvironmentMapLight)>();
+        c.remove::<(Skybox, EnvironmentMapLight, AtmosphereSettings, AtmosphereEnvironmentMapLight)>();
         c.insert(Camera { clear_color: ClearColorConfig::Default, ..c.get::<Camera>().cloned().unwrap_or_default() });
         match &e.sky {
             SkyKind::Atmosphere => {
@@ -213,13 +217,13 @@ fn apply(world: &mut World) {
                 world.entity_mut(cam).insert((AtmosphereSettings::default(), AtmosphereEnvironmentMapLight { intensity: e.ambient, ..default() }));
             }
             SkyKind::Painted => match bake_sky(world, &e, e.sky_size.clamp(16, 2048).next_power_of_two()) {
-                Ok(h) => { world.entity_mut(cam).insert((Skybox { image: Some(h.clone()), brightness: white(), ..default() }, GeneratedEnvironmentMapLight { environment_map: h, intensity: white() * e.ambient, ..default() })); }
+                Ok((h, light)) => { world.entity_mut(cam).insert((Skybox { image: Some(h), brightness: white(), ..default() }, light)); }
                 Err(m) => error!("sky code: {m}"),
             },
             SkyKind::Color(c) => {
                 let flat = Env { top: *c, horizon: *c, ground: *c, sun_intensity: 0.0, cloud_cover: 0.0, stars: 0.0, sky_code: String::new(), ..e.clone() };
-                if let Ok(h) = bake_sky(world, &flat, 16) {
-                    world.entity_mut(cam).insert(GeneratedEnvironmentMapLight { environment_map: h, intensity: white() * e.ambient, ..default() });
+                if let Ok((_, light)) = bake_sky(world, &flat, 16) {
+                    world.entity_mut(cam).insert(light);
                 }
                 let mut q = world.entity_mut(cam);
                 let mut camera = q.get_mut::<Camera>().unwrap();
@@ -228,7 +232,7 @@ fn apply(world: &mut World) {
         }
     } else {
         let mut c = world.entity_mut(cam);
-        if let Some(mut g) = c.get_mut::<GeneratedEnvironmentMapLight>() { g.intensity = white() * e.ambient; }
+        if let Some(mut g) = c.get_mut::<EnvironmentMapLight>() { g.intensity = white() * e.ambient; }
         if let Some(mut g) = c.get_mut::<AtmosphereEnvironmentMapLight>() { g.intensity = e.ambient; }
     }
     world.insert_resource(GlobalAmbientLight { color: Color::linear_rgb(e.ambient_color.x, e.ambient_color.y, e.ambient_color.z), brightness: e.ambient_flat * white(), affects_lightmapped_meshes: true });

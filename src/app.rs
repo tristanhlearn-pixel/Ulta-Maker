@@ -1,5 +1,5 @@
 //! Builds the engine app and drives it frame by frame when there is no window.
-use crate::{env, logs, mat};
+use crate::{env, logs, mat, script};
 use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 use bevy::render::{RenderPlugin, render_resource::{PollType, TextureFormat}, renderer::RenderDevice, view::screenshot::{Screenshot, ScreenshotCaptured}};
@@ -27,13 +27,15 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
     let window = Window { title: title.into(), resolution: WindowResolution::new(1600, 900), present_mode: PresentMode::AutoVsync, ..default() };
     let mut plugins = DefaultPlugins
         .set(WindowPlugin { primary_window: (!headless).then_some(window), exit_condition: if headless { ExitCondition::DontExit } else { ExitCondition::OnAllClosed }, ..default() })
-        .set(RenderPlugin { synchronous_pipeline_compilation: headless, ..default() })
+        .set(RenderPlugin::default())
         .set(bevy::log::LogPlugin { custom_layer: logs::layer, fmt_layer: |_| Some(Box::new(bevy::log::tracing_subscriber::fmt::Layer::default().without_time().with_writer(std::io::stderr))), filter: std::env::var("ULTRA_LOG").unwrap_or("error,ultra=warn".into()), ..default() })
         .set(AssetPlugin { file_path: root.display().to_string(), ..default() });
     if headless {
         plugins = plugins.disable::<bevy::winit::WinitPlugin>().disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
     }
-    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin)).insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
+    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, script::plugin)).insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
+    app.add_plugins((bevy::pbr::wireframe::WireframePlugin::default(), avian3d::prelude::PhysicsDebugPlugin));
+    show_colliders(app.world_mut(), false);
     app.add_systems(PostUpdate, env::follow_camera.before(bevy::transform::TransformSystems::Propagate));
     app.world_mut().spawn((env::MainCamera, Name::new("Camera"), Camera3d::default(), Projection::Perspective(PerspectiveProjection { fov: 60f32.to_radians(), near: 0.05, far: 20_000.0, ..default() }), Transform::from_xyz(0.0, 2.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     if headless {
@@ -42,11 +44,38 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
     app
 }
 
+/// Draws collision shapes over the scene.
+pub fn show_colliders(w: &mut World, on: bool) {
+    w.resource_mut::<GizmoConfigStore>().config_mut::<avian3d::prelude::PhysicsGizmos>().0.enabled = on;
+}
+
+/// Plays a game in a window.
+pub fn run_window(root: &Path, game: Option<String>, scene: Option<String>) {
+    let games = crate::agent::games(root);
+    let Some(game) = game.or_else(|| (games.len() == 1).then(|| games[0].clone())) else {
+        eprintln!("which game? {}", games.join(", "));
+        std::process::exit(2);
+    };
+    let mut app = build(Mode::Window, root, &game);
+    app.add_systems(Startup, move |w: &mut World| {
+        if let Err(e) = script::load_game(w, &game, scene.as_deref()) {
+            eprintln!("{e}");
+        }
+    });
+    app.add_systems(Last, || {
+        for l in logs::drain() {
+            eprintln!("{} {}", l.level, l.text);
+        }
+    });
+    app.run();
+}
+
 /// A headless engine stepped by its owner.
 pub struct Engine {
     pub app: App,
     size: UVec2,
     target: Handle<Image>,
+    drawing: bool,
 }
 
 impl Engine {
@@ -54,7 +83,7 @@ impl Engine {
         let mut app = build(Mode::Headless, root, "");
         app.finish();
         app.cleanup();
-        let mut e = Engine { app, size: UVec2::ZERO, target: Handle::default() };
+        let mut e = Engine { app, size: UVec2::ZERO, target: Handle::default(), drawing: true };
         e.resize(uvec2(960, 540));
         e.set_rendering(false);
         e.frame(0.0);
@@ -82,7 +111,21 @@ impl Engine {
         self.world().entity_mut(cam).insert(RenderTarget::Image(target.into()));
     }
 
+    fn compiling(&self) -> bool {
+        self.app.get_sub_app(bevy::render::RenderApp).and_then(|a| a.world().get_resource::<bevy::render::render_resource::PipelineCache>()).is_some_and(|c| c.waiting_pipelines().next().is_some())
+    }
+
+    /// Asset changes are announced for two frames only, so the renderer must see them promptly.
+    fn assets_changed(&mut self) -> bool {
+        let w = self.app.world();
+        fn any<T: Asset>(w: &World) -> bool {
+            w.get_resource::<Messages<AssetEvent<T>>>().is_some_and(|m| !m.is_empty())
+        }
+        any::<Mesh>(w) || any::<Image>(w) || any::<Shader>(w) || any::<mat::SolidMat>(w) || any::<mat::WarpMat>(w) || any::<StandardMaterial>(w) || any::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>(w)
+    }
+
     pub fn set_rendering(&mut self, on: bool) {
+        self.drawing = on;
         let cam = self.camera();
         self.world().get_mut::<Camera>(cam).unwrap().is_active = on;
     }
@@ -90,9 +133,19 @@ impl Engine {
     /// Advances the whole engine by `dt` seconds.
     pub fn frame(&mut self, dt: f64) {
         self.world().insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(dt)));
-        self.app.update();
+        let t = std::time::Instant::now();
+        if self.drawing || self.assets_changed() {
+            self.app.update();
+        } else {
+            // Nothing is being captured, so only the game itself runs. Component removals stay
+            // queued (no `clear_trackers`) until the renderer next catches up.
+            self.app.main_mut().run_default_schedule();
+        }
         if let Some(d) = self.world().get_resource::<RenderDevice>() {
             let _ = d.wgpu_device().poll(PollType::Wait { submission_index: None, timeout: None });
+        }
+        if std::env::var_os("ULTRA_TIMING").is_some() {
+            eprintln!("frame {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
         }
     }
 
@@ -100,6 +153,13 @@ impl Engine {
     pub fn capture(&mut self, size: UVec2, settle: u32) -> Result<image::RgbaImage, String> {
         self.resize(size);
         self.set_rendering(true);
+        // Shaders compile on worker threads; nothing may be missing from the picture.
+        self.frame(0.0);
+        let start = std::time::Instant::now();
+        while self.compiling() && start.elapsed() < Duration::from_secs(120) {
+            std::thread::sleep(Duration::from_millis(4));
+            self.frame(0.0);
+        }
         for _ in 0..settle {
             self.frame(0.0);
         }

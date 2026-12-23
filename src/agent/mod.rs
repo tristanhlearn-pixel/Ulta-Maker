@@ -1,0 +1,783 @@
+//! What an AI agent can do with the engine. Each operation takes JSON and returns text plus images,
+//! always including anything that went wrong meanwhile.
+pub mod docs;
+pub mod mcp;
+pub mod sheet;
+
+use crate::app::{Engine, Root, TICK};
+use crate::env::{self, EnvState, MainCamera};
+use crate::script::{self, Owned, assets, world_api};
+use crate::logs;
+use base64::Engine as _;
+use bevy::prelude::*;
+use image::RgbaImage;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct Reply {
+    pub text: String,
+    pub images: Vec<Vec<u8>>,
+    pub error: bool,
+}
+
+impl Reply {
+    fn line(&mut self, s: impl AsRef<str>) {
+        if !self.text.is_empty() {
+            self.text.push('\n');
+        }
+        self.text += s.as_ref();
+    }
+    fn sheet(&mut self, v: Vec<(String, RgbaImage)>) {
+        // Six panels is about as many as stay readable in one image.
+        let mut v = v.into_iter().peekable();
+        while v.peek().is_some() {
+            self.images.push(sheet::encode(sheet::compose(v.by_ref().take(6).collect())));
+        }
+    }
+    pub fn to_json(&self) -> Value {
+        json!({"text": self.text, "error": self.error, "images": self.images.iter().map(|i| base64::engine::general_purpose::STANDARD.encode(i)).collect::<Vec<_>>()})
+    }
+}
+
+type Out = Result<(), String>;
+
+pub struct Session {
+    engine: Option<Engine>,
+    root: std::path::PathBuf,
+    game: Option<String>,
+    scene: Option<String>,
+    /// Newest file change already loaded.
+    stamp: Option<std::time::SystemTime>,
+}
+
+fn args<T: for<'a> Deserialize<'a>>(v: Value) -> Result<T, String> {
+    serde_json::from_value(v).map_err(|e| format!("bad arguments: {e}"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Exec {
+    code: String,
+    game: Option<String>,
+    scene: Option<String>,
+    #[serde(default)]
+    fresh: bool,
+    /// Seconds of game time to run afterwards.
+    #[serde(default)]
+    run: f64,
+    #[serde(default)]
+    shot: bool,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum View {
+    Name(String),
+    At { pos: [f32; 3], look: [f32; 3] },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Look {
+    game: Option<String>,
+    scene: Option<String>,
+    asset: Option<String>,
+    params: Option<Value>,
+    entity: Option<String>,
+    views: Option<Vec<View>>,
+    mode: Option<String>,
+    size: Option<[u32; 2]>,
+    frames: Option<u32>,
+    #[serde(default)]
+    fresh: bool,
+    #[serde(default)]
+    high: bool,
+    anim: Option<String>,
+    distance: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayArgs {
+    game: Option<String>,
+    scene: Option<String>,
+    steps: Vec<Value>,
+    #[serde(default = "yes")]
+    fresh: bool,
+    size: Option<[u32; 2]>,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Step {
+    wait: Option<f64>,
+    hold: Option<Value>,
+    r#for: Option<f64>,
+    tap: Option<Value>,
+    press: Option<Value>,
+    release: Option<Value>,
+    look: Option<[f32; 2]>,
+    cursor: Option<[f32; 2]>,
+    wheel: Option<f32>,
+    shot: Option<Value>,
+    exec: Option<String>,
+    log: Option<Value>,
+    expect: Option<String>,
+    until: Option<String>,
+}
+
+fn names(v: &Value) -> Result<Vec<String>, String> {
+    let l: Vec<String> = match v {
+        Value::String(s) => vec![s.clone()],
+        Value::Array(a) => a.iter().map(|x| x.as_str().map(String::from).ok_or("key names must be strings")).collect::<Result<_, _>>()?,
+        _ => return Err("keys are a name or a list of names".into()),
+    };
+    match l.iter().find(|k| !world_api::known_key(k)) {
+        Some(k) => Err(format!("unknown key \"{k}\". Use \"W\", \"Space\", \"Shift\", \"Ctrl\", \"E\", \"1\", \"Up\", \"Mouse1\", \"Mouse2\" and so on")),
+        None => Ok(l),
+    }
+}
+
+impl Session {
+    pub fn new(root: &Path) -> Self {
+        Session { engine: None, root: root.into(), game: None, scene: None, stamp: None }
+    }
+
+    pub fn run(&mut self, op: &str, a: Value) -> Reply {
+        let mut r = Reply::default();
+        logs::drain();
+        let res = match op {
+            "exec" => self.exec(a, &mut r),
+            "look" => self.look(a, &mut r),
+            "play" => self.play(a, &mut r),
+            "inspect" => self.inspect(a, &mut r),
+            "project" => self.project(a, &mut r),
+            "docs" => docs::op(&self.root, a, &mut r),
+            _ => Err(format!("unknown operation {op}")),
+        };
+        if let Err(e) = res {
+            r.error = true;
+            r.line(format!("ERROR {e}"));
+        }
+        let l = logs::drain();
+        if !l.is_empty() {
+            r.line("--- log ---");
+            for e in l.iter().take(40) {
+                let t: String = e.text.chars().take(1500).collect();
+                r.line(format!("{}{}{t}", match e.level { "print" => "", "warn" => "WARN ", _ => "ERROR " }, if e.count > 1 { format!("(x{}) ", e.count) } else { String::new() }));
+            }
+            if l.len() > 40 {
+                r.line(format!("... {} more lines", l.len() - 40));
+            }
+        }
+        if r.text.is_empty() {
+            r.text = "ok".into();
+        }
+        r
+    }
+
+    fn newest(&self, game: &str) -> Option<std::time::SystemTime> {
+        fn walk(d: &Path, best: &mut Option<std::time::SystemTime>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                if let Ok(m) = e.metadata() {
+                    if m.is_dir() { walk(&e.path(), best) }
+                    // Directory times count too, so deletions trigger a reload.
+                    if let Ok(t) = m.modified() { *best = (*best).max(Some(t)); }
+                }
+            }
+        }
+        let mut b = None;
+        walk(&self.root.join("games").join(game), &mut b);
+        walk(&script::library(&self.root), &mut b);
+        b
+    }
+
+    fn only_game(&self) -> Option<String> {
+        let v: Vec<String> = games(&self.root);
+        (v.len() == 1).then(|| v[0].clone())
+    }
+
+    /// Makes sure the right game is loaded and up to date with the files on disk.
+    fn open(&mut self, game: Option<String>, scene: Option<String>, fresh: bool, r: &mut Reply) -> Result<&mut Engine, String> {
+        let game = game.or_else(|| self.game.clone()).or_else(|| self.only_game()).ok_or_else(|| format!("say which `game` to use: {}", games(&self.root).join(", ")))?;
+        if self.engine.is_none() {
+            let mut e = Engine::new(&self.root);
+            let w = e.world();
+            let soft = w.get_resource::<bevy::render::renderer::RenderAdapterInfo>().is_some_and(|i| i.device_type == wgpu::DeviceType::Cpu);
+            w.resource_mut::<EnvState>().fast = soft;
+            w.init_resource::<world_api::FakeMouse>();
+            logs::drain();
+            self.engine = Some(e);
+        }
+        let stamp = self.newest(&game);
+        let changed = self.stamp != stamp;
+        let other = self.game.as_ref() != Some(&game) || scene.is_some() && scene != self.scene;
+        if fresh || changed || other || self.engine.as_mut().unwrap().world().get_non_send::<script::Vm>().is_none() {
+            if self.game.as_ref() == Some(&game) && changed && !fresh && !other {
+                r.line("(files changed: the scene was reloaded)");
+            }
+            if self.game.as_ref() == Some(&game) && scene.is_none() {
+                // Stay in the scene being worked on.
+            } else {
+                self.scene = scene;
+            }
+            self.game = Some(game.clone());
+            self.stamp = stamp;
+            let e = self.engine.as_mut().unwrap();
+            script::load_game(e.world(), &game, self.scene.as_deref())?;
+            // Let physics build its structures and `start` code settle.
+            e.frame(TICK);
+            e.frame(TICK);
+        }
+        Ok(self.engine.as_mut().unwrap())
+    }
+
+    fn exec(&mut self, a: Value, r: &mut Reply) -> Out {
+        let a: Exec = args(a)?;
+        let e = self.open(a.game, a.scene, a.fresh, r)?;
+        let v = script::exec(e.world(), &a.code, Duration::from_secs(60))?;
+        if !v.is_empty() {
+            r.line(v);
+        }
+        for _ in 0..(a.run.clamp(0.0, 600.0) / TICK) as u32 {
+            e.frame(TICK);
+        }
+        if a.shot {
+            let k = settle(e, false);
+            let im = e.capture(uvec2(960, 540), k)?;
+            r.images.push(sheet::encode(im));
+        }
+        Ok(())
+    }
+
+    fn play(&mut self, a: Value, r: &mut Reply) -> Out {
+        let a: PlayArgs = args(a)?;
+        let e = self.open(a.game, a.scene, a.fresh, r)?;
+        let size = a.size.map_or(uvec2(800, 450), UVec2::from);
+        let mut shots = Vec::new();
+        let mut t = 0.0f64;
+        let mut fails = 0;
+        let start = std::time::Instant::now();
+        let sens = 0.12;
+        for (i, s) in a.steps.into_iter().enumerate() {
+            let n = i + 1;
+            let raw = s.to_string();
+            let s: Step = serde_json::from_value(s).map_err(|e| format!("step {n} {raw}: {e}. A step is one of: {{wait}}, {{hold, for}}, {{tap}}, {{press}}, {{release}}, {{look:[yaw,pitch], for}}, {{cursor:[x,y]}}, {{wheel}}, {{shot}}, {{exec}}, {{log}}, {{expect}}, {{until, for}}"))?;
+            let w = |e: String| format!("step {n}: {e}");
+            let mut dur = s.wait.unwrap_or(0.0) + s.r#for.unwrap_or(0.0);
+            let held = match &s.hold { Some(v) => names(v).map_err(w)?, None => vec![] };
+            let tapped = match &s.tap { Some(v) => names(v).map_err(w)?, None => vec![] };
+            for k in held.iter().chain(&tapped).chain(&match &s.press { Some(v) => names(v).map_err(w)?, None => vec![] }) {
+                e.world().resource_mut::<world_api::FakeKeys>().0.push((k.clone(), true));
+            }
+            if let Some(v) = &s.release {
+                for k in names(v).map_err(w)? { e.world().resource_mut::<world_api::FakeKeys>().0.push((k, false)); }
+            }
+            if let Some([x, y]) = s.cursor {
+                // Fractions of the screen, from the top left.
+                e.world().resource_mut::<world_api::FakeMouse>().cursor = Some(vec2(x, y) * size.as_vec2());
+                e.resize(size);
+            }
+            if !tapped.is_empty() || !held.is_empty() || s.look.is_some() || s.wheel.is_some() || s.press.is_some() || s.release.is_some() {
+                dur = dur.max(2.0 * TICK);
+            }
+            if s.until.is_some() && s.r#for.is_none() { dur = 10.0; }
+            let ticks = (dur.min(600.0) / TICK).round() as u32;
+            let mut met = s.until.is_none();
+            for k in 0..ticks {
+                {
+                    let mut m = e.world().resource_mut::<world_api::FakeMouse>();
+                    m.delta = s.look.map_or(Vec2::ZERO, |[y, p]| vec2(-y, -p) / sens / ticks as f32);
+                    m.wheel = if k == 0 { s.wheel.unwrap_or(0.0) } else { 0.0 };
+                }
+                e.frame(TICK);
+                t += TICK;
+                if k == 0 {
+                    for x in &tapped { e.world().resource_mut::<world_api::FakeKeys>().0.push((x.clone(), false)); }
+                }
+                if let Some(c) = &s.until && truthy(&script::exec(e.world(), c, Duration::from_secs(5)).map_err(w)?) { met = true; break; }
+            }
+            if !held.is_empty() {
+                for x in &held { e.world().resource_mut::<world_api::FakeKeys>().0.push((x.clone(), false)); }
+                e.frame(TICK);
+                t += TICK;
+            }
+            *e.world().resource_mut::<world_api::FakeMouse>() = world_api::FakeMouse { cursor: e.world().resource::<world_api::FakeMouse>().cursor, ..default() };
+            if let Some(c) = &s.until {
+                if met { r.line(format!("[{t:6.2}s] until {c}: reached")); } else { fails += 1; r.line(format!("[{t:6.2}s] FAIL until {c}: not reached in {dur:.1}s")); }
+            }
+            if let Some(c) = &s.exec {
+                let v = script::exec(e.world(), c, Duration::from_secs(20)).map_err(w)?;
+                if !v.is_empty() { r.line(format!("[{t:6.2}s] {v}")); }
+            }
+            if let Some(v) = &s.log {
+                let list: Vec<String> = match v { Value::String(s) => vec![s.clone()], Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(), _ => return Err(w("log takes an expression or a list of them".into())) };
+                let mut out = Vec::new();
+                for c in list { out.push(format!("{c} = {}", script::exec(e.world(), &c, Duration::from_secs(5)).map_err(w)?)); }
+                r.line(format!("[{t:6.2}s] {}", out.join("  ")));
+            }
+            if let Some(c) = &s.expect {
+                let v = script::exec(e.world(), c, Duration::from_secs(5)).map_err(w)?;
+                if truthy(&v) { r.line(format!("[{t:6.2}s] PASS {c}")); } else { fails += 1; r.line(format!("[{t:6.2}s] FAIL {c} (got {v})")); }
+            }
+            if let Some(v) = &s.shot {
+                let l = v.as_str().map_or(format!("{t:.1}s"), |l| format!("{t:.1}s {l}"));
+                let k = settle(e, false);
+                shots.push((l, e.capture(size, k)?));
+            }
+        }
+        r.line(format!("played {t:.2}s of game time in {:.1}s{}", start.elapsed().as_secs_f32(), if fails > 0 { format!("; {fails} check(s) FAILED") } else { String::new() }));
+        r.error |= fails > 0;
+        r.sheet(shots);
+        Ok(())
+    }
+
+    fn look(&mut self, a: Value, r: &mut Reply) -> Out {
+        let a: Look = args(a)?;
+        let e = self.open(a.game.clone(), a.scene.clone(), a.fresh, r)?;
+        if let Some(id) = &a.asset {
+            return look_asset(e, id, &a, r);
+        }
+        let views = match (&a.views, &a.entity) {
+            (Some(v), _) => v.clone(),
+            (None, Some(_)) => ["three-quarter", "front", "left", "top"].iter().map(|s| View::Name(s.to_string())).collect(),
+            (None, None) => vec![View::Name("game".into())],
+        };
+        let bounds = match &a.entity {
+            Some(n) => Some(entity_bounds(e.world(), n)?),
+            None => None,
+        };
+        let size = a.size.map_or(if views.len() > 1 { uvec2(640, 400) } else { uvec2(960, 540) }, UVec2::from);
+        let mode = Mode::set(e, a.mode.as_deref())?;
+        let shots = render_views(e, &views, bounds, size, a.high, a.distance);
+        mode.restore(e);
+        r.sheet(shots?);
+        Ok(())
+    }
+
+    fn inspect(&mut self, a: Value, r: &mut Reply) -> Out {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { game: Option<String>, scene: Option<String>, entity: Option<String>, asset: Option<String>, tag: Option<String>, near: Option<[f32; 4]>, #[serde(default)] all: bool }
+        let a: A = args(a)?;
+        let e = self.open(a.game, a.scene, false, r)?;
+        let w = e.world();
+        if let Some(id) = a.asset {
+            let (kind, name) = id.split_once('/').ok_or("`asset` looks like \"models/tree\"")?;
+            if kind == "models" || kind == "files" {
+                let n = if kind == "files" { id.as_str() } else { name };
+                r.line(script::exec(w, &format!("world.modelInfo({n:?})"), Duration::from_secs(60))?);
+            } else {
+                r.line(script::exec(w, &format!("__engine.load({kind:?}, {name:?})"), Duration::from_secs(60))?);
+            }
+            return Ok(());
+        }
+        if let Some(n) = a.entity {
+            r.line(script::exec(w, &format!(
+                "(function() local e = world.find({n:?}) or error('no entity named {n}') local o = {{name=e.name, id=e.id, pos=e.worldPos, rot=e.rot, scale=e.scale, vel=e.vel, tags=e.tags, animation=e.animation}} for k, v in e do if type(v) ~= 'function' and string.sub(k, 1, 1) ~= '_' then o[k] = v end end o.scripts = {{}} for _, s in rawget(e, '_scripts') or {{}} do local x = {{}} for k, v in s do if type(v) ~= 'function' and string.sub(k, 1, 1) ~= '_' and k ~= 'entity' then x[k] = v end end o.scripts[s._name] = x end return o end)()"
+            ), Duration::from_secs(5))?);
+            return Ok(());
+        }
+        summary(w, a.tag, a.near, a.all, r);
+        Ok(())
+    }
+
+    fn project(&mut self, a: Value, r: &mut Reply) -> Out {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { action: String, game: Option<String>, template: Option<String> }
+        let a: A = args(a)?;
+        match a.action.as_str() {
+            "list" => {
+                for g in games(&self.root) {
+                    let d = self.root.join("games").join(&g);
+                    let mut kinds = BTreeMap::new();
+                    for k in ["scenes", "models", "materials", "textures", "anims", "scripts", "prefabs", "fx", "sounds", "terrains", "ui", "files", "lib"] {
+                        let n = count(&d.join(k));
+                        if n > 0 { kinds.insert(k, n); }
+                    }
+                    r.line(format!("{g}: {}", kinds.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")));
+                }
+                if r.text.is_empty() { r.line("no games yet; use action \"new\""); }
+                Ok(())
+            }
+            "new" => {
+                let g = a.game.ok_or("`game` is the new game's folder name")?;
+                if g.is_empty() || !g.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("game names use letters, digits, - and _".into()); }
+                let to = self.root.join("games").join(&g);
+                if to.exists() { return Err(format!("games/{g} already exists")); }
+                let t = a.template.unwrap_or("empty".into());
+                let from = self.root.join("templates").join(&t);
+                if !from.is_dir() || t.contains(['/', '\\', '.']) {
+                    let mut have: Vec<String> = std::fs::read_dir(self.root.join("templates")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+                    have.sort();
+                    return Err(format!("no template \"{t}\". Templates: {}", have.join(", ")));
+                }
+                copy(&from, &to).map_err(|e| e.to_string())?;
+                r.line(format!("created games/{g} from template {t}:"));
+                let mut files = Vec::new();
+                tree(&to, &to, &mut files);
+                r.line(files.join("\n"));
+                Ok(())
+            }
+            "check" => self.check(a.game, r),
+            k => Err(format!("unknown action \"{k}\". Use list, new or check")),
+        }
+    }
+
+    /// Builds every asset and draws it once, so mistakes in files nobody has used yet still show up.
+    fn check(&mut self, game: Option<String>, r: &mut Reply) -> Out {
+        let e = self.open(game, None, true, r)?;
+        let (mut ok, mut bad) = (0, 0);
+        let dir = e.world().resource::<script::Game>().dir.clone();
+        for kind in ["textures", "materials", "models", "prefabs", "anims", "scripts", "fx", "sounds", "terrains", "ui", "scenes"] {
+            let mut own = Vec::new();
+            tree(&dir.join(kind), &dir.join(kind), &mut own);
+            for f in own.iter().filter_map(|f| f.strip_suffix(".luau")) {
+                let c = match kind {
+                    "models" => format!("world.modelInfo({f:?}) and nil"),
+                    "materials" => format!("__engine.checkMaterial({f:?})"),
+                    k => format!("__engine.load({k:?}, {f:?}) and nil"),
+                };
+                match script::exec(e.world(), &c, Duration::from_secs(120)) {
+                    Ok(_) => ok += 1,
+                    Err(m) => { bad += 1; r.line(format!("FAIL {kind}/{f}: {m}")); }
+                }
+            }
+        }
+        // Shader mistakes only appear once something is drawn with them.
+        let mats = script::list(e.world(), "materials");
+        let mats: Vec<&String> = mats.iter().filter(|m| dir.join("materials").join(format!("{m}.luau")).is_file()).collect();
+        let w = e.world();
+        let hidden = hide_all(w);
+        for (i, m) in mats.iter().enumerate() {
+            let _ = script::exec(w, &format!("world.spawn({{name='__check', model=geo.sphere(0.4), material={m:?}, pos=vec3({}, {}, -6)}}) and nil", i as f32 % 8.0 - 3.5, (i / 8) as f32 - 1.5), Duration::from_secs(20));
+        }
+        let cam = w.query_filtered::<Entity, With<MainCamera>>().single(w).map_err(|e| e.to_string())?;
+        let old = *w.get::<Transform>(cam).unwrap();
+        w.entity_mut(cam).insert(Transform::IDENTITY);
+        let im = e.capture(uvec2(640, 360), 1)?;
+        let w = e.world();
+        let _ = script::exec(w, "for _, e in world.all() do if e.name == '__check' then e:destroy() end end", Duration::from_secs(5));
+        w.entity_mut(cam).insert(old);
+        show_all(w, hidden);
+        r.line(format!("{ok} files load, {bad} fail"));
+        if !mats.is_empty() { r.images.push(sheet::encode(im)); }
+        r.error = bad > 0;
+        Ok(())
+    }
+}
+
+fn truthy(v: &str) -> bool {
+    !matches!(v, "false" | "nil" | "")
+}
+
+/// Frames to render before a capture so temporal effects have converged.
+fn settle(e: &mut Engine, high: bool) -> u32 {
+    let s = e.world().resource::<EnvState>();
+    match (s.fast, s.env.aa) { (true, _) if !high => 1, (_, env::Aa::Taa) => 10, _ => 3 }
+}
+
+pub fn games(root: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root.join("games")).into_iter().flatten().flatten().filter(|e| e.path().join("game.luau").is_file()).map(|e| e.file_name().to_string_lossy().into()).collect();
+    v.sort();
+    v
+}
+
+fn count(d: &Path) -> usize {
+    let mut v = Vec::new();
+    tree(d, d, &mut v);
+    v.len()
+}
+
+pub fn tree(base: &Path, d: &Path, out: &mut Vec<String>) {
+    let mut l: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    l.sort();
+    for p in l {
+        if p.is_dir() { tree(base, &p, out) } else { out.push(p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/")) }
+    }
+}
+
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let t = to.join(e.file_name());
+        if e.path().is_dir() { copy(&e.path(), &t)? } else { std::fs::copy(e.path(), t)?; }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- views
+
+/// Debug drawing applied for the length of one look.
+struct Mode {
+    wire: bool,
+    colliders: bool,
+}
+
+impl Mode {
+    fn set(e: &mut Engine, m: Option<&str>) -> Result<Mode, String> {
+        let r = match m {
+            None | Some("lit") => Mode { wire: false, colliders: false },
+            Some("wireframe") => Mode { wire: true, colliders: false },
+            Some("colliders") => Mode { wire: false, colliders: true },
+            Some(k) => return Err(format!("unknown mode \"{k}\". Use lit, wireframe or colliders")),
+        };
+        r.apply(e.world(), true);
+        Ok(r)
+    }
+    fn apply(&self, w: &mut World, on: bool) {
+        if self.wire { w.resource_mut::<bevy::pbr::wireframe::WireframeConfig>().global = on; }
+        if self.colliders { crate::app::show_colliders(w, on); }
+    }
+    fn restore(self, e: &mut Engine) {
+        self.apply(e.world(), false);
+    }
+}
+
+fn direction(n: &str) -> Option<Vec3> {
+    Some(match n {
+        "front" => Vec3::NEG_Z, "back" => Vec3::Z, "left" => Vec3::NEG_X, "right" => Vec3::X, "top" => vec3(0.0, 1.0, 0.001), "bottom" => vec3(0.0, -1.0, 0.001),
+        "three-quarter" => vec3(0.8, 0.55, -1.0), "three-quarter-back" => vec3(-0.8, 0.55, 1.0), "low" => vec3(0.7, 0.08, -1.0), "high" => vec3(0.6, 1.4, -0.8),
+        _ => return None,
+    })
+}
+
+fn render_views(e: &mut Engine, views: &[View], bounds: Option<(Vec3, Vec3)>, size: UVec2, high: bool, distance: Option<f32>) -> Result<Vec<(String, RgbaImage)>, String> {
+    let w = e.world();
+    let cam = w.query_filtered::<Entity, With<MainCamera>>().single(w).map_err(|e| e.to_string())?;
+    let (old, old_p) = (*w.get::<Transform>(cam).unwrap(), w.get::<Projection>(cam).unwrap().clone());
+    let mut out = Vec::new();
+    let k = settle(e, high);
+    let mut run = || -> Result<(), String> {
+        for v in views {
+            let (label, t) = match v {
+                View::Name(n) if n == "game" => ("".to_string(), None),
+                View::Name(n) => {
+                    let d = direction(n).ok_or_else(|| format!("unknown view \"{n}\". Use game, front, back, left, right, top, bottom, three-quarter, three-quarter-back, low, high, or {{\"pos\":[x,y,z],\"look\":[x,y,z]}}"))?.normalize();
+                    let (lo, hi) = bounds.unwrap_or_else(|| scene_bounds(e.world()));
+                    let (c, rad) = ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.05));
+                    let dist = distance.unwrap_or(rad / (22.5f32.to_radians()).sin() * 1.05);
+                    (n.clone(), Some(Transform::from_translation(c + d * dist).looking_at(c, Vec3::Y)))
+                }
+                View::At { pos, look } => (format!("from {},{},{}", pos[0].round(), pos[1].round(), pos[2].round()), Some(Transform::from_translation((*pos).into()).looking_at((*look).into(), Vec3::Y))),
+            };
+            let w = e.world();
+            match t {
+                Some(t) => { w.entity_mut(cam).insert((t, Projection::Perspective(PerspectiveProjection { fov: 45f32.to_radians(), near: 0.01, far: 20_000.0, ..default() }))); }
+                None => { w.entity_mut(cam).insert((old, old_p.clone())); }
+            }
+            out.push((label, e.capture(size, k)?));
+        }
+        Ok(())
+    };
+    let r = run();
+    e.world().entity_mut(cam).insert((old, old_p));
+    r.map(|_| out)
+}
+
+/// World bounds of everything visible, ignoring sky-sized objects.
+fn scene_bounds(w: &mut World) -> (Vec3, Vec3) {
+    let mut b = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let v: Vec<(Entity, Vec3, Vec3)> = w.query::<(Entity, &world_api::ModelRef)>().iter(w).map(|(e, m)| (e, m.model.min, m.model.max)).collect();
+    for (e, lo, hi) in v {
+        let (a, c) = corners(w, e, lo, hi);
+        if (c - a).max_element() < 400.0 { b = (b.0.min(a), b.1.max(c)); }
+    }
+    if b.0.x > b.1.x { (Vec3::splat(-5.0), Vec3::splat(5.0)) } else { b }
+}
+
+fn corners(w: &World, e: Entity, lo: Vec3, hi: Vec3) -> (Vec3, Vec3) {
+    let m = world_api::world_tf(w, e);
+    (0..8).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), i| { let p = m.transform_point3(Vec3::select(BVec3::new(i & 1 > 0, i & 2 > 0, i & 4 > 0), hi, lo)); (a.min(p), b.max(p)) })
+}
+
+fn entity_bounds(w: &mut World, name: &str) -> Result<(Vec3, Vec3), String> {
+    let v: Vec<(Entity, String)> = w.query_filtered::<(Entity, &Name), With<Owned>>().iter(w).map(|(e, n)| (e, n.to_string())).collect();
+    let Some((e, _)) = v.iter().find(|(_, n)| n == name) else {
+        let mut n: Vec<String> = v.into_iter().map(|x| x.1).collect();
+        n.sort();
+        n.dedup();
+        return Err(format!("no entity named \"{name}\". Names: {}", n.into_iter().take(40).collect::<Vec<_>>().join(", ")));
+    };
+    let mut b = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let mut stack = vec![*e];
+    while let Some(x) = stack.pop() {
+        if let Some(m) = w.get::<world_api::ModelRef>(x) { let (lo, hi) = (m.model.min, m.model.max); let c = corners(w, x, lo, hi); b = (b.0.min(c.0), b.1.max(c.1)); }
+        if let Some(c) = w.get::<Children>(x) { stack.extend(c.iter()); }
+    }
+    if b.0.x > b.1.x { let p: Vec3 = world_api::world_tf(w, *e).translation.into(); b = (p - 1.0, p + 1.0); }
+    Ok(b)
+}
+
+fn hide_all(w: &mut World) -> Vec<Entity> {
+    let v: Vec<Entity> = w.query_filtered::<(Entity, &Visibility), (With<Owned>, Without<ChildOf>)>().iter(w).filter(|(_, v)| **v != Visibility::Hidden).map(|x| x.0).collect();
+    for e in &v { w.entity_mut(*e).insert(Visibility::Hidden); }
+    v
+}
+fn show_all(w: &mut World, v: Vec<Entity>) {
+    for e in v { if let Ok(mut e) = w.get_entity_mut(e) { e.insert(Visibility::Inherited); } }
+}
+
+/// Shows one asset by itself in a neutral studio, leaving the running scene untouched.
+fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
+    let (kind, name) = id.split_once('/').ok_or("`asset` looks like \"models/tree\", \"materials/brick\", \"textures/brick\" or \"anims/run\"")?;
+    let w = e.world();
+    let hidden = hide_all(w);
+    let saved = w.resource::<EnvState>().env.clone();
+    w.resource_mut::<script::Running>().0 = false;
+    {
+        let mut s = w.resource_mut::<EnvState>();
+        s.env = env::Env { cloud_cover: 0.35, sun_azimuth: 40.0, sun_elevation: 42.0, top: vec3(0.28, 0.38, 0.52), horizon: vec3(0.62, 0.66, 0.70), ground: vec3(0.28, 0.27, 0.26), shadow_distance: 60.0, ambient: 1.0, ..default() };
+        s.dirty = true;
+    }
+    let mut res = || -> Out {
+        let w = e.world();
+        let par = a.params.as_ref().map_or("nil".into(), lua_literal);
+        let run = |w: &mut World, c: String| script::exec(w, &c, Duration::from_secs(120));
+        let size = a.size.map_or(uvec2(600, 420), UVec2::from);
+        let shots = match kind {
+            "models" | "files" | "prefabs" | "anims" => {
+                let model = if kind == "files" { id } else { name };
+                if kind == "anims" || a.anim.is_some() {
+                    let (m, clip) = if kind == "anims" { (a.anim.as_deref().ok_or("to see an animation, give the model in `anim`: {asset:\"anims/run\", anim:\"hero\"}")?, name) } else { (model, a.anim.as_deref().unwrap()) };
+                    run(w, format!("(function() local e = world.spawn({m:?}, {{name='__studio', params={par}, body=false}}) e:play({clip:?}, {{fade=0}}) end)()"))?;
+                    run(w, "world.spawn({name='__floor', model=geo.plane(30, 30), material='#77787a rough=0.9'}) and nil".into())?;
+                    let n = a.frames.unwrap_or(6).clamp(2, 24);
+                    let len = w.query::<&crate::anim::Animator>().iter(w).filter_map(|x| x.clip_len(clip)).next().unwrap_or(1.0);
+                    let b = entity_bounds(w, "__studio")?;
+                    let v = [View::Name("three-quarter".into())];
+                    let mut out = Vec::new();
+                    for i in 0..n {
+                        let mut s = render_views(e, &v, Some(b), a.size.map_or(uvec2(420, 460), UVec2::from), a.high, a.distance)?;
+                        s[0].0 = format!("{:.2}s", i as f32 / n as f32 * len);
+                        out.extend(s);
+                        e.frame((len / n as f32) as f64);
+                    }
+                    r.line(format!("{clip}: {len:.2}s, {n} frames"));
+                    out
+                } else {
+                    run(w, format!("world.spawn({model:?}, {{name='__studio', params={par}}}) and nil"))?;
+                    let b = entity_bounds(w, "__studio")?;
+                    run(w, format!("world.spawn({{name='__floor', model=geo.plane(400, 400), material='#77787a rough=0.9', pos=vec3(0, {}, 0)}}) and nil", b.0.y - 0.002))?;
+                    r.line(run(w, if kind == "prefabs" { format!("'size ' .. tostring({})", vec3s(b.1 - b.0)) } else { format!("world.modelInfo({model:?}, {par})") })?);
+                    let v = a.views.clone().unwrap_or_else(|| ["three-quarter", "front", "right", "three-quarter-back"].iter().map(|s| View::Name(s.to_string())).collect());
+                    let m = Mode::set(e, a.mode.as_deref())?;
+                    let s = render_views(e, &v, Some(b), size, a.high, a.distance);
+                    m.restore(e);
+                    s?
+                }
+            }
+            "materials" => {
+                run(w, format!("(function() local m = {name:?} world.spawn({{name='__a', model=geo.sphere(0.5, {{segs=64}}), material=m, pos=vec3(-1.15, 0.5, 0)}}) world.spawn({{name='__b', model=geo.box(0.9, 0.9, 0.9, {{bevel=0.05, bevelSegs=3}}), material=m, pos=vec3(0.1, 0.45, 0), rot=vec3(0, 28, 0)}}) world.spawn({{name='__c', model=geo.torus(0.35, 0.15, {{segs=64, sides=24}}):rotate(vec3(70, 0, 0)), material=m, pos=vec3(1.3, 0.5, 0)}}) world.spawn({{name='__floor', model=geo.plane(40, 40), material='#6b6c6e rough=0.9'}}) world.spawn({{name='__wall', model=geo.plane(5, 3):rotate(vec3(90, 0, 0)), material=m, pos=vec3(0, 1.5, 1.6), rot=vec3(0, 180, 0)}}) end)()"))?;
+                render_views(e, &[View::At { pos: [0.6, 1.3, -3.4], look: [0.05, 0.55, 0.0] }], None, a.size.map_or(uvec2(960, 540), UVec2::from), a.high, None)?.into_iter().map(|(_, i)| (name.to_string(), i)).collect()
+            }
+            "textures" => {
+                let n = name.to_string();
+                run(w, format!("(function() world.material('__t', {{texture={n:?}}}) for i, m in {{'albedo', 'normal', 'orm'}} do pcall(function() world.material('__' .. m, {{textures={{pic={n:?} .. ':' .. m}}, unlit=true, surface='s.albedo = pic(c.uv).rgb;'}}) world.spawn({{name='__p', model=geo.plane(1, 1):rotate(vec3(90, 0, 0)), material='__' .. m, pos=vec3((i - 2) * 1.05, 0, 0), rot=vec3(0, 180, 0)}}) end) end end)()"))?;
+                r.line("albedo | normal (blue-ish) with height in alpha | red=occlusion green=roughness blue=metal");
+                let old = e.world().resource::<EnvState>().env.clone();
+                { let mut s = e.world().resource_mut::<EnvState>(); s.env = env::Env { sky: env::SkyKind::Color(Vec3::splat(0.05)), tonemap: bevy::core_pipeline::tonemapping::Tonemapping::None, bloom: 0.0, ..old }; s.dirty = true; }
+                render_views(e, &[View::At { pos: [0.0, 0.0, -2.05], look: [0.0, 0.0, 0.0] }], None, a.size.map_or(uvec2(1500, 520), UVec2::from), a.high, None)?
+            }
+            k => return Err(format!("cannot preview \"{k}\"; use models, materials, textures, prefabs, anims or files. Spawn anything else with exec and look at the scene")),
+        };
+        r.sheet(shots);
+        Ok(())
+    };
+    let out = res();
+    let w = e.world();
+    let _ = script::exec(w, "for _, e in world.all() do if string.sub(e.name or '', 1, 2) == '__' then e:destroy() end end", Duration::from_secs(5));
+    show_all(w, hidden);
+    w.resource_mut::<script::Running>().0 = true;
+    let mut s = w.resource_mut::<EnvState>();
+    s.env = saved;
+    s.dirty = true;
+    out
+}
+
+fn vec3s(v: Vec3) -> String {
+    format!("vec3({:.3}, {:.3}, {:.3})", v.x, v.y, v.z)
+}
+
+/// JSON value as Luau source. Three-number arrays become vectors where Luau code expects them.
+pub fn lua_literal(v: &Value) -> String {
+    match v {
+        Value::Null => "nil".into(),
+        Value::String(s) => format!("{s:?}"),
+        Value::Array(a) => format!("{{{}}}", a.iter().map(lua_literal).collect::<Vec<_>>().join(", ")),
+        Value::Object(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("[{k:?}] = {}", lua_literal(v))).collect::<Vec<_>>().join(", ")),
+        v => v.to_string(),
+    }
+}
+
+/// Compact scene listing: repeated objects are counted, not listed one by one.
+fn summary(w: &mut World, tag: Option<String>, near: Option<[f32; 4]>, all: bool, r: &mut Reply) {
+    let g = w.resource::<script::Game>().name.clone();
+    let mut rows: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut tris = 0usize;
+    let mut ents: Vec<(Entity, String)> = w.query_filtered::<(Entity, Option<&Name>), (With<Owned>, Without<ChildOf>)>().iter(w).map(|(e, n)| (e, n.map_or("unnamed".into(), |n| n.to_string()))).collect();
+    ents.sort();
+    let total = ents.len();
+    let tagged: Option<Vec<f64>> = tag.as_ref().and_then(|t| script::exec(w, &format!("(function() local o = {{}} for _, e in world.all({t:?}) do table.insert(o, tostring(e.id)) end return table.concat(o, ' ') end)()"), Duration::from_secs(5)).ok()).map(|s| s.trim_matches('"').split(' ').filter_map(|x| x.parse().ok()).collect());
+    for (e, n) in ents {
+        if tagged.as_ref().is_some_and(|t| !t.contains(&world_api::id(e))) { continue; }
+        let p = w.get::<Transform>(e).map_or(Vec3::ZERO, |t| t.translation);
+        if near.is_some_and(|[x, y, z, d]| p.distance(vec3(x, y, z)) > d) { continue; }
+        let mut s = format!("({:.1}, {:.1}, {:.1})", p.x, p.y, p.z);
+        if let Some(m) = w.get::<world_api::ModelRef>(e) {
+            tris += m.model.geo.tri_count();
+            let id = m.id.trim_end_matches('?');
+            if id != n && !id.starts_with("inline") { s += &format!(" model {id}"); }
+        }
+        if let Some(b) = w.get::<avian3d::prelude::RigidBody>(e) { s += &format!(" {}", if w.get::<avian3d::prelude::Sensor>(e).is_some() { "sensor".into() } else { format!("{b:?}").to_lowercase() }); }
+        if w.get::<PointLight>(e).is_some() || w.get::<SpotLight>(e).is_some() { s += " light"; }
+        rows.entry(n).or_default().push(s);
+    }
+    let v = &w.resource::<EnvState>().env;
+    r.line(format!("game {g}, {total} top-level entities, {tris} triangles at full detail; sun elevation {:.0} azimuth {:.0} intensity {:.2}, exposure {:+.1}, fog {:.4}", v.sun_elevation, v.sun_azimuth, v.sun_intensity, v.exposure, v.fog_density));
+    let cam = w.query_filtered::<&Transform, With<MainCamera>>().single(w).map(|t| (t.translation, *t.forward())).unwrap_or_default();
+    r.line(format!("camera at ({:.1}, {:.1}, {:.1}) facing ({:.2}, {:.2}, {:.2})", cam.0.x, cam.0.y, cam.0.z, cam.1.x, cam.1.y, cam.1.z));
+    let cap = if all { 400 } else { 60 };
+    let n = rows.len();
+    for (name, v) in rows.into_iter().take(cap) {
+        if v.len() > 3 && !all { r.line(format!("{name} x{}: {}, ...", v.len(), v[..2].join("; "))); } else { r.line(format!("{name}: {}", v.join("; "))); }
+    }
+    if n > cap { r.line(format!("... {} more names; filter with tag or near, or set all", n - cap)); }
+}
+
+/// Serves operations over stdin/stdout, one JSON object per line. This is the child process behind
+/// the MCP server and the CLI.
+pub fn serve(root: &Path) {
+    let mut s = Session::new(root);
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(v) => s.run(v["op"].as_str().unwrap_or_default(), v["args"].clone()),
+            Err(e) => Reply { text: format!("bad request: {e}"), error: true, ..Default::default() },
+        };
+        if writeln!(out, "{}", reply.to_json()).and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn root_of(w: &World) -> &Path {
+    &w.resource::<Root>().0
+}
+#[allow(dead_code)]
+type Unused = assets::Assets_;

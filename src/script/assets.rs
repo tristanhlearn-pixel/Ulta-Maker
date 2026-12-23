@@ -1,0 +1,505 @@
+//! Turns asset definitions (Luau tables) into engine objects, building each one once.
+use super::{geo_api::G, opts::*};
+use crate::mat::{self, Blend, Mat, MatSpec};
+use crate::tex::{self, RawImage, TexSet, TexSpec};
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::prelude::*;
+use bevy::render::render_resource::Face;
+use mlua::prelude::*;
+use std::collections::HashMap;
+use std::sync::Arc;
+use ugeo::Geo;
+
+#[derive(Resource, Default)]
+pub struct Assets_ {
+    pub textures: HashMap<String, TexSet>,
+    pub materials: HashMap<String, Mat>,
+    pub mat_specs: HashMap<String, MatSpec>,
+    pub models: HashMap<String, Arc<Model>>,
+    pub raw: HashMap<String, RawImage>,
+    pub images: HashMap<(String, bool), Handle<Image>>,
+    /// Definitions registered from code rather than files.
+    pub inline: HashMap<String, MatSpec>,
+}
+
+pub struct Part {
+    /// Most detailed first.
+    pub lods: Vec<Handle<Mesh>>,
+    pub tris: Vec<usize>,
+    pub mat: String,
+}
+
+pub struct Node {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub tf: Transform,
+    pub parts: Vec<Part>,
+}
+
+pub struct Model {
+    pub nodes: Vec<Node>,
+    /// Distance at which each LOD after the first takes over, at scale 1.
+    pub ranges: Vec<f32>,
+    pub cull: f32,
+    pub min: Vec3,
+    pub max: Vec3,
+    /// Whole model in its own space, for colliders and fracture.
+    pub geo: Arc<Geo>,
+    pub shape: Option<String>,
+    pub shadows: bool,
+    pub skeleton: Option<Arc<crate::anim::Skeleton>>,
+    pub clips: Vec<String>,
+}
+
+pub fn to_mesh(g: &Geo, bones: Option<&crate::anim::Skeleton>) -> Mesh {
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    let v3 = |v: &Vec<Vec3>| v.iter().map(|p| p.to_array()).collect::<Vec<_>>();
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, v3(&g.pos));
+    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, v3(&g.nrm));
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, g.uv.iter().map(|p| p.to_array()).collect::<Vec<_>>());
+    if g.mask.iter().any(|m| *m != ugeo::geo::NEUTRAL_MASK) {
+        m.insert_attribute(Mesh::ATTRIBUTE_UV_1, g.mask.iter().map(|p| p.to_array()).collect::<Vec<_>>());
+    }
+    if g.col.iter().any(|c| *c != Vec4::ONE) {
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, g.col.iter().map(|p| p.to_array()).collect::<Vec<_>>());
+    }
+    if let Some(sk) = bones {
+        let map: Vec<u16> = g.bones.iter().map(|b| sk.index(b).unwrap_or(0) as u16).collect();
+        let (j, w) = if g.is_skinned() { (g.joints.iter().map(|j| j.map(|k| map.get(k as usize).copied().unwrap_or(0))).collect(), g.weights.iter().map(|w| w.to_array()).collect()) } else { (vec![[0u16; 4]; g.pos.len()], vec![[1.0f32, 0.0, 0.0, 0.0]; g.pos.len()]) };
+        m.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(j));
+        m.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, w);
+    }
+    m.insert_indices(if g.pos.len() < 65536 { Indices::U16(g.idx.iter().map(|i| *i as u16).collect()) } else { Indices::U32(g.idx.clone()) });
+    m
+}
+
+// ---------------------------------------------------------------- textures
+
+/// Reads `files/...` as a GPU image.
+pub fn file_image(world: &mut World, path: &str, srgb: bool, clamp: bool) -> LuaResult<Handle<Image>> {
+    let key = (format!("{path}{clamp}"), srgb);
+    if let Some(h) = world.resource::<Assets_>().images.get(&key) {
+        return Ok(h.clone());
+    }
+    let p = super::game_file(world, path)?;
+    let im = image::open(&p).map_err(|e| LuaError::runtime(format!("{path}: {e}")))?.to_rgba8();
+    let (w, h) = im.dimensions();
+    let h_ = world.resource_mut::<Assets<Image>>().add(tex::image(im.pixels().map(|p| p.0).collect(), w, h, srgb, clamp));
+    world.resource_mut::<Assets_>().images.insert(key, h_.clone());
+    Ok(h_)
+}
+
+fn raw_image(world: &mut World, path: &str) -> LuaResult<RawImage> {
+    if let Some(r) = world.resource::<Assets_>().raw.get(path) {
+        return Ok(r.clone());
+    }
+    let p = super::game_file(world, path)?;
+    let r = tex::load_raw(&p).map_err(LuaError::runtime)?;
+    world.resource_mut::<Assets_>().raw.insert(path.into(), r.clone());
+    Ok(r)
+}
+
+/// Builds a texture set from a definition: procedural `code`, or image files per map.
+pub fn build_texture(world: &mut World, what: &str, t: LuaTable) -> LuaResult<TexSet> {
+    let o = Opts::new(Some(t), what);
+    let size = o.get::<V2>("size")?.map_or(vec2(1024.0, 1024.0), |v| v.0).as_uvec2();
+    let clamp = o.flag("clamp", false)?;
+    let relief = o.f("relief", 0.02)?;
+    let mut set = TexSet { size, ..default() };
+    if let Some(code) = o.s("code")? {
+        let uniforms = uniforms(o.get("uniforms")?, what, 16)?;
+        let mut inputs = Vec::new();
+        if let Some(i) = o.get::<LuaTable>("inputs")? {
+            for p in i.pairs::<String, String>() {
+                let (k, v) = p?;
+                ident(&k, what)?;
+                inputs.push((k, raw_image(world, &v)?));
+            }
+            if inputs.len() > 4 {
+                return err(format!("{what}: at most 4 inputs"));
+            }
+        }
+        let spec = TexSpec { size, code, functions: o.text("functions")?, uniforms, relief, clamp, inputs };
+        o.finish()?;
+        return tex::bake(world, &spec).map_err(|e| LuaError::runtime(format!("{what}: texture code did not compile\n{}", focus(&e))));
+    }
+    let mut any = false;
+    for (k, srgb) in [("albedo", true), ("normal", false), ("orm", false), ("emissive", true)] {
+        if let Some(p) = o.s(k)? {
+            any = true;
+            let h = file_image(world, &p, srgb, clamp)?;
+            match k { "albedo" => set.albedo = Some(h), "normal" => set.normal = Some(h), "orm" => set.orm = Some(h), _ => set.emissive = Some(h) }
+        }
+    }
+    if let Some(p) = o.s("height")? {
+        any = true;
+        let r = raw_image(world, &p)?;
+        let h: Vec<f32> = r.data.iter().map(|p| p[0]).collect();
+        let n = tex::normals(&h, r.size.x, r.size.y, relief, clamp);
+        set.normal = Some(world.resource_mut::<Assets<Image>>().add(tex::image(n, r.size.x, r.size.y, false, clamp)));
+    }
+    o.finish()?;
+    if !any {
+        return err(format!("{what}: a texture needs `code` (WGSL) or image files in `albedo`, `normal`, `orm`, `emissive` or `height`"));
+    }
+    Ok(set)
+}
+
+/// Shader compilers print the whole surrounding library; keep the part about the user's code.
+pub fn focus(e: &str) -> String {
+    e.lines().filter(|l| !l.trim().is_empty()).take(24).collect::<Vec<_>>().join("\n")
+}
+
+pub fn texture(world: &mut World, id: &str) -> LuaResult<TexSet> {
+    if let Some(t) = world.resource::<Assets_>().textures.get(id) {
+        return Ok(t.clone());
+    }
+    let set = if id.starts_with("files/") {
+        TexSet { albedo: Some(file_image(world, id, true, false)?), ..default() }
+    } else {
+        let t = super::load_def(world, "textures", id)?;
+        build_texture(world, &format!("textures/{id}"), t)?
+    };
+    world.resource_mut::<Assets_>().textures.insert(id.into(), set.clone());
+    Ok(set)
+}
+
+// ---------------------------------------------------------------- materials
+
+pub fn material_spec(world: &mut World, what: &str, t: LuaTable) -> LuaResult<MatSpec> {
+    let o = Opts::new(Some(t), what);
+    let d = MatSpec::default();
+    let maps = match o.get::<LuaValue>("texture")? {
+        None => TexSet::default(),
+        Some(LuaValue::String(s)) => texture(world, &s.to_string_lossy())?,
+        Some(LuaValue::Table(t)) => build_texture(world, &format!("{what} texture"), t)?,
+        Some(v) => return err(format!("{what}: `texture` must be a texture name or a definition table, got {}", describe(&v))),
+    };
+    let has_maps = maps.albedo.is_some() || maps.orm.is_some();
+    let color = o.get::<Col>("color")?.map_or(Vec4::ONE, |c| c.0);
+    let alpha = o.f("alpha", color.w)?;
+    let transmission = o.f("transmission", 0.0)?;
+    let blend = match o.s("blend")?.as_deref() {
+        None => if maps.has_alpha { Blend::Clip } else if alpha < 1.0 { Blend::Alpha } else { Blend::Opaque },
+        Some("opaque") => Blend::Opaque,
+        Some("clip") => Blend::Clip,
+        Some("alpha") => Blend::Alpha,
+        Some("add") => Blend::Add,
+        Some("multiply") => Blend::Multiply,
+        Some("premultiplied") => Blend::Premultiplied,
+        Some(b) => return err(unknown(&format!("{what} blend"), b, ["opaque", "clip", "alpha", "add", "multiply", "premultiplied"].into_iter())),
+    };
+    let side = o.s("side")?;
+    let mut textures = Vec::new();
+    if let Some(t) = o.get::<LuaTable>("textures")? {
+        for p in t.pairs::<String, LuaValue>() {
+            let (k, v) = p?;
+            ident(&k, what)?;
+            let h = match &v {
+                LuaValue::String(s) => {
+                    let s = s.to_string_lossy();
+                    // "bricks:normal" picks one map of a set.
+                    let (id, map) = s.rsplit_once(':').unwrap_or((&s, "albedo"));
+                    let set = texture(world, id)?;
+                    match map { "albedo" => set.albedo, "normal" | "height" => set.normal, "orm" => set.orm, "emissive" => set.emissive, m => return err(unknown(&format!("{what} texture map"), m, ["albedo", "normal", "height", "orm", "emissive"].into_iter())) }.ok_or_else(|| LuaError::runtime(format!("{what}: texture `{id}` has no {map} map")))?
+                }
+                v => return err(format!("{what}: textures.{k} must be a texture name, got {}", describe(v))),
+            };
+            textures.push((k, h));
+        }
+        textures.sort_by(|a, b| a.0.cmp(&b.0));
+        if textures.len() > mat::MAX_USER_TEXTURES {
+            return err(format!("{what}: at most {} extra textures", mat::MAX_USER_TEXTURES));
+        }
+    }
+    let s = MatSpec {
+        color: color.truncate().extend(alpha),
+        rough: o.f("rough", if has_maps { 1.0 } else { d.rough })?,
+        metal: o.f("metal", if maps.orm.is_some() { 1.0 } else { 0.0 })?,
+        normal: o.f("normal", 1.0)?,
+        ao: o.f("ao", 1.0)?,
+        size: o.f("size", 1.0)?,
+        triplanar: o.flag("triplanar", false)?,
+        parallax: o.f("parallax", 0.0)?,
+        untile: o.f("untile", 0.0)?,
+        emissive: o.col("emissive", if maps.emissive.is_some() { Vec3::ONE } else { Vec3::ZERO })? * o.f("glow", 1.0)?,
+        wind: o.f("wind", 0.0)?,
+        unlit: o.flag("unlit", false)?,
+        blend,
+        double_sided: match side.as_deref() { None | Some("front") | Some("back") => false, Some("double") => true, Some(x) => return err(unknown(&format!("{what} side"), x, ["front", "back", "double"].into_iter())) },
+        cull: Some(if side.as_deref() == Some("back") { Face::Front } else { Face::Back }),
+        reflectance: o.f("reflectance", d.reflectance)?,
+        clearcoat: o.f("clearcoat", 0.0)?,
+        clearcoat_rough: o.f("clearcoatRough", d.clearcoat_rough)?,
+        transmission,
+        thickness: o.f("thickness", if transmission > 0.0 { 0.1 } else { 0.0 })?,
+        ior: o.f("ior", d.ior)?,
+        absorb: match o.get::<Col>("absorb")? { Some(c) => Some((c.0.truncate(), o.f("absorbDistance", 1.0)?)), None => { o.allow(&["absorbDistance"]); None } },
+        subsurface: o.f("subsurface", 0.0)?,
+        anisotropy: o.f("anisotropy", 0.0)?,
+        anisotropy_angle: o.f("anisotropyAngle", 0.0)?,
+        depth_bias: o.f("depthBias", 0.0)?,
+        fog: o.flag("fog", true)?,
+        maps,
+        textures,
+        uniforms: uniforms(o.get("uniforms")?, what, mat::MAX_UNIFORMS)?,
+        vertex: o.text("vertex")?,
+        surface: o.text("surface")?,
+        light: o.text("light")?,
+        functions: o.text("functions")?,
+    };
+    o.finish()?;
+    Ok(s)
+}
+
+/// `"#ff8800"`, or `"#ff8800 rough=0.3 metal=1 glow=2"`.
+fn quick_material(lua: &Lua, id: &str) -> LuaResult<Option<MatSpec>> {
+    let mut it = id.split_whitespace();
+    let Some(first) = it.next() else { return Ok(Some(MatSpec { color: vec4(0.6, 0.6, 0.62, 1.0), ..default() })) };
+    let Ok(c) = Col::from_lua(LuaValue::String(lua.create_string(first)?), lua) else { return Ok(None) };
+    let mut m = MatSpec { color: c.0, ..default() };
+    for kv in it {
+        let v = |s: &str| s.parse::<f32>().map_err(|_| LuaError::runtime(format!("material \"{id}\": `{kv}` should be name=number")));
+        match kv.split_once('=') {
+            Some(("rough", x)) => m.rough = v(x)?,
+            Some(("metal", x)) => m.metal = v(x)?,
+            Some(("glow", x)) => m.emissive = c.0.truncate() * v(x)?,
+            Some(("clearcoat", x)) => m.clearcoat = v(x)?,
+            Some(("alpha", x)) => { m.color.w = v(x)?; m.blend = Blend::Alpha }
+            Some(("transmission", x)) => { m.transmission = v(x)?; m.thickness = 0.1 }
+            _ => return err(unknown(&format!("material \"{id}\""), kv.split('=').next().unwrap_or(kv), ["rough", "metal", "glow", "clearcoat", "alpha", "transmission"].into_iter())),
+        }
+    }
+    Ok(Some(m))
+}
+
+pub fn material(world: &mut World, lua: &Lua, id: &str) -> LuaResult<Mat> {
+    if let Some(m) = world.resource::<Assets_>().materials.get(id) {
+        return Ok(m.clone());
+    }
+    let inline = world.resource::<Assets_>().inline.get(id).cloned();
+    let spec = match inline {
+        Some(s) => s,
+        None => match quick_material(lua, id)? {
+            Some(s) => s,
+            None => {
+                let t = super::load_def(world, "materials", id)?;
+                material_spec(world, &format!("materials/{id}"), t)?
+            }
+        },
+    };
+    let m = mat::create(world, id, &spec);
+    let mut a = world.resource_mut::<Assets_>();
+    a.materials.insert(id.into(), m.clone());
+    a.mat_specs.insert(id.into(), spec);
+    Ok(m)
+}
+
+// ---------------------------------------------------------------- models
+
+/// A stable name for a parameter table, so each variation is built once.
+pub fn params_key(t: &Option<LuaTable>) -> LuaResult<String> {
+    let Some(t) = t else { return Ok(String::new()) };
+    let mut v = Vec::new();
+    for p in t.pairs::<LuaValue, LuaValue>() {
+        let (k, x) = p?;
+        let x = match &x {
+            LuaValue::Table(t) => format!("{{{}}}", params_key(&Some(t.clone()))?),
+            LuaValue::Vector(p) => format!("{:?}", [p.x(), p.y(), p.z()]),
+            LuaValue::Function(_) | LuaValue::UserData(_) => return err("model params must be plain values (numbers, strings, vectors, tables)"),
+            x => x.to_string()?,
+        };
+        v.push(format!("{}={x}", k.to_string()?));
+    }
+    v.sort();
+    Ok(v.join("&"))
+}
+
+/// Default switch distances: each LOD takes over when the model fills less of the screen.
+fn auto_lods(tris: usize) -> Vec<(f32, f32)> {
+    match tris {
+        0..400 => vec![],
+        400..2000 => vec![(0.35, 0.10)],
+        2000..12000 => vec![(0.4, 0.30), (0.12, 0.09)],
+        _ => vec![(0.45, 0.50), (0.18, 0.20), (0.06, 0.07), (0.02, 0.025)],
+    }
+}
+
+struct Collect {
+    nodes: Vec<(String, Option<usize>, Transform, Geo)>,
+}
+
+impl Collect {
+    /// Accepts a Geo, a list of Geos, or named nodes `{geo=..., pos=..., children={...}}`.
+    fn node(&mut self, what: &str, name: &str, parent: Option<usize>, v: LuaValue) -> LuaResult<()> {
+        match &v {
+            LuaValue::UserData(u) if u.is::<G>() => self.nodes.push((name.into(), parent, Transform::IDENTITY, u.borrow::<G>()?.0.clone())),
+            LuaValue::UserData(_) => return err(format!("{what}: `{name}` is {}, but a model part must be a Geo. Call :geo() on poly and sdf shapes", describe(&v))),
+            LuaValue::Table(t) if t.raw_len() > 0 => {
+                let mut g = Geo::new();
+                for x in t.sequence_values::<LuaValue>() {
+                    let x = x?;
+                    let LuaValue::UserData(u) = &x else { return err(format!("{what}: `{name}` is a list, so every entry must be a Geo; got {}", describe(&x))) };
+                    if !u.is::<G>() {
+                        return err(format!("{what}: `{name}` contains {}. Call :geo() on poly and sdf shapes", describe(&x)));
+                    }
+                    g.merge(&u.borrow::<G>()?.0);
+                }
+                self.nodes.push((name.into(), parent, Transform::IDENTITY, g));
+            }
+            LuaValue::Table(t) => {
+                let is_node = ["geo", "pos", "rot", "scale", "children"].iter().any(|k| t.contains_key(*k).unwrap_or(false));
+                if !is_node {
+                    let i = self.nodes.len();
+                    self.nodes.push((name.into(), parent, Transform::IDENTITY, Geo::new()));
+                    let mut kids: Vec<(String, LuaValue)> = t.pairs::<String, LuaValue>().collect::<LuaResult<_>>()?;
+                    kids.sort_by(|a, b| a.0.cmp(&b.0));
+                    for (k, x) in kids {
+                        self.node(what, &k, Some(i), x)?;
+                    }
+                    return Ok(());
+                }
+                let o = Opts::new(Some(t.clone()), format!("{what} node `{name}`"));
+                let tf = Transform { translation: o.v3("pos", Vec3::ZERO)?, rotation: o.get::<Rot>("rot")?.map_or(Quat::IDENTITY, |r| r.0), scale: o.v3("scale", Vec3::ONE)? };
+                let i = self.nodes.len();
+                match o.get::<LuaValue>("geo")? {
+                    Some(g) => { self.node(what, name, parent, g)?; self.nodes[i].2 = tf; }
+                    None => self.nodes.push((name.into(), parent, tf, Geo::new())),
+                }
+                if let Some(c) = o.get::<LuaTable>("children")? {
+                    let mut kids: Vec<(String, LuaValue)> = c.pairs::<String, LuaValue>().collect::<LuaResult<_>>()?;
+                    kids.sort_by(|a, b| a.0.cmp(&b.0));
+                    for (k, x) in kids {
+                        self.node(what, &k, Some(i), x)?;
+                    }
+                }
+                o.finish()?;
+            }
+            v => return err(format!("{what}: build() must return a Geo, a list of Geos, or a table of named parts; got {}", describe(v))),
+        }
+        Ok(())
+    }
+}
+
+pub fn finish_model(world: &mut World, what: &str, nodes: Vec<(String, Option<usize>, Transform, Geo)>, o: &Opts, skeleton: Option<Arc<crate::anim::Skeleton>>, clips: Vec<String>) -> LuaResult<Model> {
+    // Whole model in one space.
+    let mut whole = Geo::new();
+    let mut world_tf: Vec<bevy::math::Affine3A> = Vec::new();
+    for (_, parent, tf, g) in &nodes {
+        let m = parent.map_or(bevy::math::Affine3A::IDENTITY, |p| world_tf[p]) * tf.compute_affine();
+        world_tf.push(m);
+        if !g.is_empty() {
+            g.validate().map_err(|e| LuaError::runtime(format!("{what}: {e}")))?;
+            let mut c = g.clone();
+            c.transform(m);
+            whole.merge(&c);
+        }
+    }
+    let (min, max) = whole.bounds();
+    let radius = ((max - min).length() * 0.5).max(0.01);
+    let tris = whole.tri_count();
+    let scale = o.f("lodScale", 1.0)?;
+    // Distance at which the model covers a fraction of the screen height.
+    let dist = |frac: f32| radius * 2.0 / (frac * 2.0 * (30f32.to_radians()).tan()) * scale;
+    let lods: Vec<(f32, f32)> = match o.get::<LuaValue>("lods")? {
+        None => auto_lods(tris).into_iter().map(|(r, f)| (r, dist(f))).collect(),
+        Some(LuaValue::Boolean(false)) => vec![],
+        Some(LuaValue::Boolean(true)) => auto_lods(tris).into_iter().map(|(r, f)| (r, dist(f))).collect(),
+        Some(LuaValue::Table(t)) => t.sequence_values::<LuaTable>().map(|l| { let l = l?; Ok((l.get::<f32>(1)?, l.get::<f32>(2)?)) }).collect::<LuaResult<_>>().map_err(|_: LuaError| LuaError::runtime(format!("{what}: `lods` is false, or a list of {{ratio, distance}} such as {{{{0.4, 30}}, {{0.1, 80}}}}")))?,
+        Some(v) => return err(format!("{what}: `lods` must be a table or false, got {}", describe(&v))),
+    };
+    let sk = skeleton.as_deref();
+    let mut out = Vec::new();
+    for (name, parent, tf, g) in nodes {
+        let mut parts = Vec::new();
+        for (mat, g) in g.split_by_material() {
+            let mut levels = vec![g];
+            for (ratio, _) in &lods {
+                // Each level starts from the full mesh so errors do not pile up.
+                let l = levels[0].simplify(*ratio, 0.05 + (1.0 - ratio) * 0.1, *ratio < 0.1);
+                levels.push(if l.is_empty() { levels.last().unwrap().clone() } else { l });
+            }
+            let mut meshes = Vec::new();
+            let mut tris = Vec::new();
+            for mut l in levels {
+                l.optimize();
+                tris.push(l.tri_count());
+                let mut m = to_mesh(&l, sk);
+                if sk.is_some() {
+                    m = m.with_generated_skinned_mesh_bounds().map_err(|e| LuaError::runtime(format!("{what}: {e}")))?;
+                }
+                meshes.push(world.resource_mut::<Assets<Mesh>>().add(m));
+            }
+            parts.push(Part { lods: meshes, tris, mat });
+        }
+        out.push(Node { name, parent, tf, parts });
+    }
+    Ok(Model { nodes: out, ranges: lods.iter().map(|l| l.1).collect(), cull: o.f("cull", 0.0)?, min, max, geo: Arc::new(whole), shape: o.s("shape")?, shadows: o.flag("shadows", true)?, skeleton, clips })
+}
+
+/// Evaluates `build(params)` of a model definition.
+pub fn build_model(world: &mut World, lua: &Lua, what: &str, def: LuaTable, params: Option<LuaTable>) -> LuaResult<Model> {
+    let o = Opts::new(Some(def), what);
+    let p = lua.create_table()?;
+    if let Some(d) = o.get::<LuaTable>("params")? {
+        let valid: Vec<String> = d.pairs::<String, LuaValue>().map(|x| x.map(|x| x.0)).collect::<LuaResult<_>>()?;
+        for x in d.pairs::<LuaValue, LuaValue>() { let (k, v) = x?; p.set(k, v)?; }
+        if let Some(u) = &params {
+            for x in u.pairs::<String, LuaValue>() {
+                let (k, v) = x?;
+                if !valid.contains(&k) { return err(unknown(&format!("{what} params"), &k, valid.iter().map(|s| s.as_str()))); }
+                p.set(k, v)?;
+            }
+        }
+    } else if params.as_ref().is_some_and(|u| !u.is_empty()) {
+        return err(format!("{what} takes no params"));
+    }
+    let skeleton = match o.get::<LuaValue>("skeleton")? { Some(v) => Some(Arc::new(crate::anim::Skeleton::from_lua(lua, what, v, &p)?)), None => None };
+    let clips = o.get::<Vec<String>>("clips")?.unwrap_or_default();
+    let masks = o.flag("masks", false)?;
+    let mut c = Collect { nodes: vec![] };
+    if let Some(f) = o.s("file")? {
+        let scale = o.f("scale", 1.0)?;
+        o.allow(&["build"]);
+        let path = super::game_file(world, &f)?;
+        let im = crate::gltf_in::import(world, &path, &f, scale)?;
+        let mut m = finish_model(world, what, im.nodes, &o, im.skeleton, im.clips)?;
+        m.clips.extend(clips);
+        o.finish()?;
+        return Ok(m);
+    }
+    let Some(b) = o.get::<LuaFunction>("build")? else { return err(format!("{what}: a model needs `build = function(p) ... return geo end` or `file = \"files/x.glb\"`")) };
+    // The builder may call back into the engine, so the world is handed over while it runs.
+    let r = super::reenter(world, || b.call::<LuaValue>(p.clone()))?;
+    c.node(what, "root", None, r)?;
+    if c.nodes.iter().all(|n| n.3.is_empty()) {
+        return err(format!("{what}: build() returned no geometry"));
+    }
+    if let Some(sk) = &skeleton {
+        for n in &mut c.nodes {
+            sk.check_bones(what, &n.3)?;
+            if !n.3.is_skinned() && !n.3.is_empty() {
+                n.3.bind_auto(&sk.segments(), 4.0, 3);
+            }
+        }
+    }
+    if masks {
+        c.nodes.iter_mut().filter(|n| !n.3.is_empty()).for_each(|n| n.3.bake_masks(48, 0.0));
+    }
+    let m = finish_model(world, what, c.nodes, &o, skeleton, clips)?;
+    o.finish()?;
+    Ok(m)
+}
+
+/// Finds or builds a model by id (`tree`, `files/x.glb`) and parameters.
+pub fn model(world: &mut World, lua: &Lua, id: &str, params: Option<LuaTable>) -> LuaResult<Arc<Model>> {
+    let key = format!("{id}?{}", params_key(&params)?);
+    if let Some(m) = world.resource::<Assets_>().models.get(&key) {
+        return Ok(m.clone());
+    }
+    let def = if id.starts_with("files/") { let t = lua.create_table()?; t.set("file", id)?; t } else { super::load_def(world, "models", id)? };
+    let m = Arc::new(build_model(world, lua, &format!("models/{id}"), def, params)?);
+    world.resource_mut::<Assets_>().models.insert(key, m.clone());
+    Ok(m)
+}

@@ -1,47 +1,77 @@
+//! Ultra Maker command line.
+mod agent;
+mod anim;
 mod app;
 mod env;
+mod gltf_in;
 mod gpu;
+mod ibl;
 mod logs;
 mod mat;
+mod script;
 mod tex;
 
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+const HELP: &str = "Ultra Maker
+
+  ultra play <game> [scene]       run a game in a window
+  ultra mcp                       MCP server for Claude Code, Codex and other agents (stdio)
+
+The same operations agents use, from a shell (images are saved to .ultra/shots):
+  ultra exec <game> '<luau>'      run code in the game and print the result
+  ultra look <game> [json]        render views, e.g. '{\"asset\":\"models/tree\"}'
+  ultra test <game> <json steps>  playtest with simulated input
+  ultra inspect <game> [json]     describe the scene
+  ultra check <game>              build every asset and report errors
+  ultra new <game> [template]     create a game
+  ultra docs [topic | ?search]    read the manual
+
+  --root <dir>                    folder holding games/ (default: nearest parent that has one)
+";
+
 fn main() {
-    use bevy::prelude::*;
-    let t = std::time::Instant::now();
-    let mut e = app::Engine::new(std::path::Path::new("."));
-    eprintln!("boot {:?}", t.elapsed());
-    let w = e.world();
-    let set = tex::bake(w, &tex::TexSpec { size: uvec2(1024, 1024), code: "let b = bricks(uv, 6.0, 12.0, 0.08); let n = tfbm(uv, 16.0, 5); let m = smoothstep(0.0, 0.06, b.z + n * 0.03); s.height = m * (0.75 + 0.25 * b.w) + n * 0.12; s.albedo = mix(vec3<f32>(0.42,0.40,0.36), mix(srgb(0.55,0.25,0.18), srgb(0.7,0.38,0.27), b.w) * (0.85 + n * 0.5), m); s.rough = mix(0.95, 0.75 + n * 0.2, m); s.ao = mix(0.5, 1.0, m);".into(), functions: String::new(), uniforms: vec![], relief: 0.02, clamp: false, inputs: vec![] }).unwrap();
-    let brick = mat::create(w, "brick", &mat::MatSpec { maps: set, size: 1.5, rough: 1.0, parallax: 0.03, ..Default::default() });
-    let gold = mat::create(w, "gold", &mat::MatSpec { color: vec4(1.0, 0.76, 0.33, 1.0), metal: 1.0, rough: 0.2, surface: "s.rough = mix(0.12, 0.5, smoothstep(0.0, 0.3, noise3(c.wpos * 6.0)));".into(), ..Default::default() });
-    let mk = |g: &ugeo::Geo| {
-        let mut m = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
-        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, g.pos.iter().map(|p| p.to_array()).collect::<Vec<_>>());
-        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, g.nrm.iter().map(|p| p.to_array()).collect::<Vec<_>>());
-        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, g.uv.iter().map(|p| p.to_array()).collect::<Vec<_>>());
-        m.insert_indices(bevy::mesh::Indices::U32(g.idx.clone()));
-        m
-    };
-    let mut wall = ugeo::prims::cuboid(vec3(4., 3., 0.4), 0.03, 2, UVec3::ONE);
-    let hole = ugeo::prims::cylinder(0.8, 0.8, 1.0, 48, 1, 0.0);
-    let mut h = hole; h.transform(bevy::math::Affine3A::from_rotation_x(1.5708));
-    wall = ugeo::csg::boolean(&wall, &h, ugeo::csg::Op::Subtract);
-    let blob = ugeo::Sdf::union(vec![ugeo::Sdf::sphere(0.45), ugeo::Sdf::torus(0.6, 0.12)], 0.2).mesh_surface(0.02, 0.8, 50.0, true).unwrap();
-    for (g, m, p) in [(ugeo::prims::plane(30., 30., 1, 1), &brick, vec3(0., -1.5, 0.)), (wall, &brick, Vec3::ZERO), (blob, &gold, vec3(0., 0., 1.0))] {
-        let mesh = w.resource_mut::<Assets<Mesh>>().add(mk(&g));
-        let mut en = w.spawn((Mesh3d(mesh), Transform::from_translation(p)));
-        m.insert(&mut en);
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    let mut root = None;
+    if let Some(i) = a.iter().position(|x| x == "--root") {
+        a.remove(i);
+        if i < a.len() { root = Some(PathBuf::from(a.remove(i))); }
     }
-    let cam = w.query_filtered::<Entity, With<env::MainCamera>>().single(w).unwrap();
-    w.entity_mut(cam).insert(Transform::from_xyz(2.5, 1.2, 5.0).looking_at(Vec3::ZERO, Vec3::Y));
-    let mut s = w.resource_mut::<env::EnvState>();
-    s.env.cloud_cover = 0.5; s.env.fog_density = 0.01; s.env.aa = env::Aa::Smaa; s.fast = true; s.dirty = true;
-    let t = std::time::Instant::now();
-    let im = e.capture(uvec2(960, 540), 3).unwrap();
-    eprintln!("capture {:?}", t.elapsed());
-    let t = std::time::Instant::now();
-    e.capture(uvec2(960, 540), 1).unwrap();
-    eprintln!("second capture {:?}", t.elapsed());
-    im.save(std::env::args().nth(1).unwrap()).unwrap();
-    for l in logs::drain() { eprintln!("{} x{} {}", l.level, l.count, l.text.chars().take(1800).collect::<String>()); }
+    let root = root.unwrap_or_else(find_root);
+    let root = root.canonicalize().unwrap_or(root);
+    let arg = |i: usize| a.get(i).cloned();
+    let parse = |s: Option<String>| -> Value {
+        match s { None => json!({}), Some(s) => serde_json::from_str(&s).unwrap_or_else(|e| { eprintln!("not valid JSON: {e}"); std::process::exit(2) }) }
+    };
+    let with_game = |mut v: Value| { if let Some(g) = arg(1) { v["game"] = json!(g); } v };
+    let (op, v) = match arg(0).as_deref() {
+        Some("engine") => return agent::serve(&root),
+        Some("mcp") => return agent::mcp::serve(&root),
+        Some("play") => return app::run_window(&root, arg(1), arg(2)),
+        Some("exec") => ("exec", with_game(json!({"code": arg(2).unwrap_or_default()}))),
+        Some("look") => ("look", with_game(parse(arg(2)))),
+        Some("test") => ("play", with_game(match parse(arg(2)) { Value::Array(s) => json!({"steps": s}), v => v })),
+        Some("inspect") => ("inspect", with_game(parse(arg(2)))),
+        Some("check") => ("project", with_game(json!({"action": "check"}))),
+        Some("new") => ("project", { let mut v = with_game(json!({"action": "new"})); if let Some(t) = arg(2) { v["template"] = json!(t); } v }),
+        Some("list") => ("project", json!({"action": "list"})),
+        Some("docs") => ("docs", match arg(1) { None => json!({}), Some(s) => match s.strip_prefix('?') { Some(q) => json!({"search": q}), None => json!({"topic": s}) } }),
+        _ => { print!("{HELP}"); return }
+    };
+    let r = agent::Session::new(&root).run(op, v);
+    println!("{}", r.text);
+    let dir = root.join(".ultra/shots");
+    for (i, im) in r.images.iter().enumerate() {
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join(format!("{op}-{i}.jpg"));
+        if std::fs::write(&f, im).is_ok() { println!("image: {}", f.display()); }
+    }
+    // Skip GPU teardown: drivers can take seconds and nothing is left to save.
+    std::process::exit(r.error as i32);
+}
+
+fn find_root() -> PathBuf {
+    let here = std::env::current_dir().unwrap_or_default();
+    here.ancestors().find(|d| d.join("games").is_dir()).map(Into::into).unwrap_or(here)
 }

@@ -1,0 +1,682 @@
+--!nocheck
+-- Defines the objects games are written against. Engine primitives live in E.
+local E = __engine
+local world = {}
+local Entity = {}
+local byId = {}
+local tags = {}
+local scripts = {}      -- running behaviour instances, in start order
+local events = {}
+local timers = {}
+local tweens = {}
+local updates = {}
+local now = 0
+local frame = 0
+
+---------------------------------------------------------------- vectors
+local V = vector
+local zero = vec3(0, 0, 0)
+E.setVectorMethods({
+	length = V.magnitude,
+	unit = function(a) local m = V.magnitude(a) return if m > 1e-9 then a / m else zero end,
+	dot = V.dot,
+	cross = V.cross,
+	dist = function(a, b) return V.magnitude(a - b) end,
+	lerp = function(a, b, t) return a + (b - a) * t end,
+	flat = function(a) return vec3(a.x, 0, a.z) end,
+	withX = function(a, v) return vec3(v, a.y, a.z) end,
+	withY = function(a, v) return vec3(a.x, v, a.z) end,
+	withZ = function(a, v) return vec3(a.x, a.y, v) end,
+	abs = V.abs, floor = V.floor, min = V.min, max = V.max,
+	angle = function(a, b) return math.deg(V.angle(a, b)) end,
+	-- Yaw in degrees that makes an entity face along this direction.
+	yaw = function(a) return math.deg(math.atan2(-a.x, -a.z)) end,
+})
+function vec2(x, y) return vec3(x, y or x, 0) end
+
+function lerp(a, b, t) return a + (b - a) * t end
+function clamp(x, a, b) return math.max(a, math.min(b, x)) end
+function remap(x, a, b, c, d) return c + (d - c) * clamp((x - a) / (b - a), 0, 1) end
+function smoothstep(a, b, x) local t = clamp((x - a) / (b - a), 0, 1) return t * t * (3 - 2 * t) end
+function approach(x, to, step) if x < to then return math.min(x + step, to) end return math.max(x - step, to) end
+-- Framerate-independent smoothing: `rate` is roughly "how many times per second it closes most of the gap".
+function damp(a, b, rate, dt) return a + (b - a) * (1 - math.exp(-rate * dt)) end
+function angleDiff(a, b) return (b - a + 180) % 360 - 180 end
+function dampAngle(a, b, rate, dt) return a + angleDiff(a, b) * (1 - math.exp(-rate * dt)) end
+
+local Rng = {}
+Rng.__index = Rng
+function rng(seed) return setmetatable({ r = Random and Random.new(seed) or nil, s = (seed or 1) * 2654435761 % 4294967296 }, Rng) end
+function Rng:next()
+	-- 32-bit xorshift-multiply; identical everywhere, unlike math.random.
+	local s = (self.s + 0x9E3779B9) % 4294967296
+	self.s = s
+	local z = bit32.bxor(s, bit32.rshift(s, 16))
+	z = (z * 0x21F0AAAD) % 4294967296
+	z = bit32.bxor(z, bit32.rshift(z, 15))
+	z = (z * 0x735A2D97) % 4294967296
+	return bit32.bxor(z, bit32.rshift(z, 15)) / 4294967296
+end
+function Rng:range(a, b) return a + (b - a) * self:next() end
+function Rng:int(a, b) return math.floor(a + (b - a + 1) * self:next()) end
+function Rng:pick(t) return t[self:int(1, #t)] end
+function Rng:chance(p) return self:next() < p end
+function Rng:inCircle(r) local a, d = self:next() * math.pi * 2, math.sqrt(self:next()) * r return vec3(math.cos(a) * d, 0, math.sin(a) * d) end
+function Rng:dir() local z, a = self:range(-1, 1), self:next() * math.pi * 2 local r = math.sqrt(1 - z * z) return vec3(r * math.cos(a), z, r * math.sin(a)) end
+function Rng:shuffle(t) for i = #t, 2, -1 do local j = self:int(1, i) t[i], t[j] = t[j], t[i] end return t end
+
+---------------------------------------------------------------- errors
+local function fail(ctx, err) E.log("error", ctx .. ": " .. E.errorText(err)) end
+local function guard(ctx, f, ...)
+	local ok, r = pcall(f, ...)
+	if not ok then fail(ctx, r) end
+	return ok, r
+end
+local function check(what, t, valid)
+	for k in t do
+		if type(k) == "string" and not valid[k] then
+			local list = {}
+			for v in valid do table.insert(list, v) end
+			error(E.unknown(what, k, list), 3)
+		end
+	end
+end
+local function set(...) local s = {} for _, k in { ... } do s[k] = true end return s end
+
+---------------------------------------------------------------- entities
+local getters = {
+	pos = function(e) return E.getPos(e.id) end,
+	rot = function(e) return E.getRot(e.id) end,
+	quat = function(e) return E.getQuat(e.id) end,
+	scale = function(e) return E.getScale(e.id) end,
+	worldPos = function(e) return (E.worldTf(e.id)) end,
+	worldQuat = function(e) return select(2, E.worldTf(e.id)) end,
+	forward = function(e) return select(2, E.worldTf(e.id)).forward end,
+	right = function(e) return select(2, E.worldTf(e.id)).right end,
+	up = function(e) return select(2, E.worldTf(e.id)).up end,
+	vel = function(e) return E.getVel(e.id) end,
+	spin = function(e) return E.getSpin(e.id) end,
+	alive = function(e) return byId[e.id] == e and E.alive(e.id) end,
+	parent = function(e) return rawget(e, "_parent") end,
+	visible = function(e) return rawget(e, "_visible") ~= false end,
+	animation = function(e) return E.playing(e.id) end,
+}
+local setters = {
+	pos = function(e, v) E.setPos(e.id, v) end,
+	rot = function(e, v) E.setRot(e.id, v) end,
+	quat = function(e, v) E.setRot(e.id, v) end,
+	scale = function(e, v) E.setScale(e.id, v) end,
+	vel = function(e, v) E.setVel(e.id, v) end,
+	spin = function(e, v) E.setSpin(e.id, v) end,
+	visible = function(e, v) rawset(e, "_visible", v) E.setVisible(e.id, v) end,
+	parent = function(e, v) e:attach(v) end,
+	worldPos = function() error("worldPos is read-only; set pos (relative to the parent) instead", 3) end,
+	alive = function() error("alive is read-only; call :destroy()", 3) end,
+}
+Entity.__index = function(e, k)
+	local g = getters[k]
+	if g then return g(e) end
+	return Entity[k]
+end
+Entity.__newindex = function(e, k, v)
+	local s = setters[k]
+	if s then return s(e, v) end
+	rawset(e, k, v)
+end
+Entity.__tostring = function(e) return `Entity({e.name or "?"} #{e.id})` end
+
+local function wrap(id, name)
+	local e = byId[id]
+	if e then return e end
+	e = setmetatable({ id = id, name = name, tags = {} }, Entity)
+	byId[id] = e
+	return e
+end
+
+function Entity:destroy()
+	if byId[self.id] ~= self then return end
+	for _, c in rawget(self, "_children") or {} do c:destroy() end
+	for _, s in rawget(self, "_scripts") or {} do
+		s._dead = true
+		if s.stop then guard(s._name .. " stop", s.stop, s) end
+	end
+	if self.onDestroy then guard("onDestroy", self.onDestroy, self) end
+	for t in self.tags do if tags[t] then tags[t][self] = nil end end
+	byId[self.id] = nil
+	E.despawn(self.id)
+end
+function Entity:tag(...) for _, t in { ... } do self.tags[t] = true tags[t] = tags[t] or {} tags[t][self] = true end return self end
+function Entity:untag(t) self.tags[t] = nil if tags[t] then tags[t][self] = nil end return self end
+function Entity:has(t) return self.tags[t] == true end
+function Entity:lookAt(p, up) local d = p - self.worldPos if V.magnitude(d) > 1e-6 then self.quat = lookRotation(d, up) end return self end
+function Entity:toWorld(p) return E.toWorld(self.id, p) end
+function Entity:toLocal(p) return E.toLocal(self.id, p) end
+function Entity:dist(o) return V.magnitude(self.worldPos - (if type(o) == "vector" then o else o.worldPos)) end
+function Entity:attach(p, keep)
+	local old = rawget(self, "_parent")
+	if old and rawget(old, "_children") then local i = table.find(old._children, self) if i then table.remove(old._children, i) end end
+	rawset(self, "_parent", p)
+	if p then
+		if not rawget(p, "_children") then rawset(p, "_children", {}) end
+		table.insert(p._children, self)
+	end
+	E.setParent(self.id, p and p.id, keep)
+	return self
+end
+function Entity:detach() return self:attach(nil) end
+-- A named part of the model or a child entity.
+function Entity:part(n)
+	local id = E.child(self.id, n)
+	if not id then error(`{self} has no part or child named "{n}"`, 2) end
+	return wrap(id, n)
+end
+function Entity:bone(n) return wrap(E.bone(self.id, n), n) end
+function Entity:model(m, params, opts) opts = opts or {} E.setModel(self.id, m, params, opts.material, opts.shadows, opts.cull) return self end
+function Entity:material(m) E.setMaterial(self.id, m) return self end
+-- Changes a material value on this entity only: color, alpha, rough, metal, emissive, wind or any custom uniform.
+function Entity:set(name, v) if type(name) == "table" then for k, x in name do E.setUniform(self.id, k, x) end else E.setUniform(self.id, name, v) end return self end
+function Entity:light(t) E.light(self.id, t) return self end
+function Entity:body(t) if t == false then E.removeBody(self.id) else E.body(self.id, if type(t) == "string" then { type = t } else t) end return self end
+function Entity:impulse(v, at) E.impulse(self.id, v, at) return self end
+function Entity:force(v) E.force(self.id, v) return self end
+-- Character movement. Returns grounded, ground normal, vertical speed.
+function Entity:walk(vel, opts) return E.walk(self.id, vel, world.dt, opts) end
+function Entity:play(clip, opts) E.play(self.id, clip, opts) return self end
+function Entity:stopAnim(layer, fade) E.stopAnim(self.id, layer, fade) return self end
+-- Weighted mix of clips that stay in step, e.g. e:blend({idle=0.2, walk=0.8}).
+function Entity:blend(weights, opts)
+	opts = opts or {}
+	for clip, w in weights do
+		E.play(self.id, clip, { layer = opts.layer, fade = opts.fade or 0.12, speed = opts.speed, weight = w, blend = true })
+	end
+	return self
+end
+function Entity:animSpeed(s) E.animSpeed(self.id, s) return self end
+function Entity:turnBone(n, r) E.turnBone(self.id, n, r) return self end
+function Entity:ik(n, t) E.ik(self.id, n, t) return self end
+function Entity:ragdoll(push) E.ragdoll(self.id, push) return self end
+function Entity:shadow(cast, receive) E.setShadow(self.id, cast ~= false, receive ~= false) return self end
+function Entity:script(name, params) return world._addScript(self, name, params) end
+function Entity:send(msg, ...)
+	for _, s in rawget(self, "_scripts") or {} do
+		local f = s[msg]
+		if f then guard(`{s._name}.{msg}`, f, s, ...) end
+	end
+	local f = rawget(self, msg)
+	if type(f) == "function" then guard(msg, f, self, ...) end
+end
+function Entity:getScript(name) for _, s in rawget(self, "_scripts") or {} do if s._name == name then return s end end return nil end
+
+---------------------------------------------------------------- behaviours
+-- scripts/<name>.luau returns { params = {...}, start = fn(self), update = fn(self, dt), ... }.
+-- `self.entity` is the owner; params are copied onto self.
+function world._addScript(e, name, params)
+	local def = if type(name) == "table" then name else E.load("scripts", name)
+	local label = if type(name) == "table" then "inline script" else "scripts/" .. name
+	local s = setmetatable({ entity = e, _name = if type(name) == "table" then "inline" else name, _def = def }, { __index = def })
+	for k, v in def.params or {} do s[k] = if type(v) == "table" then table.clone(v) else v end
+	for k, v in params or {} do
+		if def.params and def.params[k] == nil then
+			local list = {}
+			for p in def.params do table.insert(list, p) end
+			error(E.unknown(label .. " params", k, list), 2)
+		end
+		s[k] = v
+	end
+	if not rawget(e, "_scripts") then rawset(e, "_scripts", {}) end
+	table.insert(e._scripts, s)
+	table.insert(scripts, s)
+	if s.start then
+		local ok, r = pcall(s.start, s)
+		if not ok then s._dead = true error(`{label} start: {E.errorText(r)}`, 0) end
+	end
+	return s
+end
+
+---------------------------------------------------------------- spawning
+local spawnKeys = set("name", "tags", "model", "params", "material", "pos", "rot", "scale", "parent", "body", "light", "script", "scripts", "children", "play", "shadows", "cull", "visible", "data", "fx", "sound", "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim", "prefab")
+
+-- world.spawn("tree", {pos=...}) uses a prefab or model by that name; world.spawn({...}) describes one inline.
+function world.spawn(what, opts)
+	if type(what) == "table" then opts, what = what, nil end
+	opts = opts or {}
+	local def = opts
+	if what then
+		if E.exists("prefabs", what) then
+			local p = E.load("prefabs", what)
+			if type(p) == "function" then p = p(opts.params or {}) end
+			def = table.clone(p)
+			for k, v in opts do def[k] = v end
+			-- Tags and body settings add to the prefab's instead of replacing them.
+			if p.body and opts.body and type(p.body) == "table" and type(opts.body) == "table" then def.body = table.clone(p.body) for k, v in opts.body do def.body[k] = v end end
+			if p.tags and opts.tags then def.tags = table.clone(p.tags) for _, t in opts.tags do table.insert(def.tags, t) end end
+			if type(p.params) == "table" and opts.params then def.params = table.clone(p.params) for k, v in opts.params do def.params[k] = v end end
+		else
+			def = table.clone(opts)
+			def.model = what
+		end
+		def.name = opts.name or def.name or what
+	end
+	check(if what then `spawn "{what}"` else "spawn", def, spawnKeys)
+	local parent = def.parent
+	local e = wrap(E.spawn(def.name, parent and parent.id, def.pos or zero, def.rot or zero, def.scale or vec3(1, 1, 1)), def.name)
+	if parent then
+		rawset(e, "_parent", parent)
+		if not rawget(parent, "_children") then rawset(parent, "_children", {}) end
+		table.insert(parent._children, e)
+	end
+	local ok, err = pcall(function()
+		for _, t in def.tags or {} do e:tag(t) end
+		for k, v in def.data or {} do e[k] = v end
+		for _, k in { "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim" } do if def[k] then e[k] = def[k] end end
+		if def.model then E.setModel(e.id, def.model, def.params, def.material, def.shadows, def.cull) end
+		if def.body then e:body(def.body) end
+		if def.light then e:light(def.light) end
+		if def.visible == false then e.visible = false end
+		if def.play then if type(def.play) == "table" then e:play(def.play[1], def.play[2]) else e:play(def.play) end end
+		for _, c in def.children or {} do
+			c = table.clone(c)
+			local n = c.prefab
+			c.prefab = nil
+			c.parent = e
+			if n then world.spawn(n, c) else world.spawn(c) end
+		end
+		if def.fx then for _, f in if type(def.fx) == "table" then def.fx else { def.fx } do world.fx(f, { parent = e }) end end
+		if def.sound then world.sound(def.sound, { parent = e }) end
+		if def.script then world._addScript(e, def.script) end
+		for k, v in def.scripts or {} do
+			if type(k) == "number" then world._addScript(e, v) else world._addScript(e, k, v) end
+		end
+	end)
+	if not ok then e:destroy() error(err, 0) end
+	return e
+end
+
+function world.find(name) for _, e in byId do if e.name == name then return e end end return nil end
+function world.all(tag)
+	local out = {}
+	if tag then for e in tags[tag] or {} do table.insert(out, e) end else for _, e in byId do table.insert(out, e) end end
+	table.sort(out, function(a, b) return a.id < b.id end)
+	return out
+end
+function world.count(tag) local n = 0 for _ in tags[tag] or {} do n += 1 end return n end
+-- Entities with a tag within a radius, nearest first.
+function world.near(pos, radius, tag)
+	local out = {}
+	for _, e in world.all(tag) do
+		local d = V.magnitude(e.worldPos - pos)
+		if d <= radius then table.insert(out, { e, d }) end
+	end
+	table.sort(out, function(a, b) return a[2] < b[2] end)
+	for i, p in out do out[i] = p[1] end
+	return out
+end
+-- First thing hit: {entity, pos, normal, dist} or nil. opts: mask, radius (thick ray), ignore = entity or list.
+function world.ray(from, dir, max, opts)
+	local o = table.clone(opts or {})
+	local ig = o.ignore
+	if ig then
+		o.ignoreIds = {}
+		for _, e in if getmetatable(ig) == Entity then { ig } else ig do table.insert(o.ignoreIds, e.id) end
+		o.ignore = nil
+	end
+	local h = E.ray(from, dir, max or 1000, o)
+	if h then h.entity = byId[h.id] end
+	return h
+end
+-- Entities whose colliders touch a sphere.
+function world.overlap(pos, radius, mask)
+	local out = {}
+	for _, id in E.overlap(pos, radius, mask) do if byId[id] then table.insert(out, byId[id]) end end
+	return out
+end
+function world.joint(t) t = table.clone(t) t.a = t.a.id t.b = t.b.id return wrap(E.joint(t), "joint") end
+function world.explode(pos, radius, power)
+	for _, e in world.overlap(pos, radius) do
+		local d = e.worldPos - pos
+		local k = 1 - clamp(V.magnitude(d) / radius, 0, 1)
+		pcall(E.impulse, e.id, (d:unit() + vec3(0, 0.4, 0)) * power * k, nil)
+		e:send("onExplosion", pos, power * k)
+	end
+end
+function world.gravity(v) E.gravity(if type(v) == "number" then vec3(0, -v, 0) else v) end
+
+---------------------------------------------------------------- time
+function world.after(t, f) local x = { at = now + t, f = f } table.insert(timers, x) return x end
+function world.every(t, f) local x = { at = now + t, every = t, f = f } table.insert(timers, x) return x end
+function world.cancel(x) x.dead = true end
+function world.onUpdate(f) local x = { f = f } table.insert(updates, x) return x end
+-- Runs a function that may call wait(seconds) or waitUntil(cond) without blocking the game.
+function world.run(f, ...)
+	local co = coroutine.create(f)
+	local function resume(...)
+		local ok, r = coroutine.resume(co, ...)
+		if not ok then fail("world.run", debug.traceback(co, E.errorText(r))) return end
+		if coroutine.status(co) == "dead" then return end
+		if type(r) == "function" then
+			local x
+			x = world.onUpdate(function() if r() then x.dead = true resume() end end)
+		else
+			world.after(r or 0, resume)
+		end
+	end
+	resume(...)
+	return co
+end
+function wait(t) return coroutine.yield(t or 0) end
+function waitUntil(f) return coroutine.yield(f) end
+
+local eases = {
+	linear = function(t) return t end,
+	smooth = function(t) return t * t * (3 - 2 * t) end,
+	["in"] = function(t) return t * t * t end,
+	out = function(t) return 1 - (1 - t) ^ 3 end,
+	back = function(t) local c = 1.70158 return 1 + (c + 1) * (t - 1) ^ 3 + c * (t - 1) ^ 2 end,
+	bounce = function(t)
+		if t < 1 / 2.75 then return 7.5625 * t * t elseif t < 2 / 2.75 then t -= 1.5 / 2.75 return 7.5625 * t * t + 0.75
+		elseif t < 2.5 / 2.75 then t -= 2.25 / 2.75 return 7.5625 * t * t + 0.9375 end
+		t -= 2.625 / 2.75 return 7.5625 * t * t + 0.984375
+	end,
+	elastic = function(t) return if t <= 0 then 0 elseif t >= 1 then 1 else 2 ^ (-10 * t) * math.sin((t * 10 - 0.75) * 2.0944) + 1 end,
+}
+-- world.tween(entity, {pos=..., scale=...}, 0.5, "out", function() end). Works on any table of numbers or vectors.
+function world.tween(target, to, dur, ease, done)
+	local f = eases[ease or "smooth"]
+	if not f then local l = {} for k in eases do table.insert(l, k) end error(E.unknown("tween easing", ease, l), 2) end
+	local from = {}
+	for k in to do from[k] = target[k] end
+	local x = { target = target, from = from, to = to, t = 0, dur = math.max(dur, 1e-4), ease = f, done = done }
+	table.insert(tweens, x)
+	return x
+end
+
+---------------------------------------------------------------- events
+function world.on(name, f) events[name] = events[name] or {} table.insert(events[name], f) return f end
+function world.off(name, f) local l = events[name] local i = l and table.find(l, f) if i then table.remove(l, i) end end
+function world.emit(name, ...) for _, f in table.clone(events[name] or {}) do guard(`event "{name}"`, f, ...) end end
+
+---------------------------------------------------------------- input
+local input = { actions = {} }
+world.input = input
+local defaults = {
+	jump = { "Space", "PadA" }, fire = { "Mouse1", "PadRT" }, aim = { "Mouse2", "PadLT" }, reload = { "R", "PadX" }, use = { "E", "PadY" },
+	sprint = { "Shift", "PadL3" }, crouch = { "Ctrl", "C", "PadB" }, pause = { "Escape", "PadStart" },
+}
+local function any(name, how)
+	local list = input.actions[name] or defaults[name]
+	if not list then return E.key(name, how) end
+	for _, k in if type(list) == "string" then { list } else list do if E.key(k, how) then return true end end
+	return false
+end
+-- Names are actions from game.luau or plain keys.
+function input.down(n) return any(n, 0) end
+function input.pressed(n) return any(n, 1) end
+function input.released(n) return any(n, 2) end
+-- WASD, arrows or left stick as vec3(right, 0, back), at most length 1.
+function input.move()
+	local x = (if E.key("D", 0) or E.key("Right", 0) then 1 else 0) - (if E.key("A", 0) or E.key("Left", 0) then 1 else 0)
+	local z = (if E.key("S", 0) or E.key("Down", 0) then 1 else 0) - (if E.key("W", 0) or E.key("Up", 0) then 1 else 0)
+	local l = E.sticks()
+	local v = vec3(x + l.x, 0, z - l.y)
+	local m = V.magnitude(v)
+	return if m > 1 then v / m else v
+end
+-- Look movement this frame in degrees: vec3(yaw, pitch, 0).
+input.sensitivity = 0.12
+function input.look()
+	local d = E.mouse()
+	local _, r = E.sticks()
+	return vec3(-d.x * input.sensitivity - r.x * 160 * world.dt, -d.y * input.sensitivity + r.y * 120 * world.dt, 0)
+end
+function input.wheel() return select(2, E.mouse()) end
+function input.grab(on) E.grabMouse(on ~= false) end
+-- Ray from the camera through the cursor: origin, direction.
+function input.cursorRay() return E.cursorRay() end
+-- Where the cursor points on a horizontal plane.
+function input.cursorOn(y)
+	local o, d = E.cursorRay()
+	if math.abs(d.y) < 1e-5 then return nil end
+	local t = ((y or 0) - o.y) / d.y
+	return if t > 0 then o + d * t else nil
+end
+
+---------------------------------------------------------------- camera
+local cam = wrap(E.camera(), "Camera")
+world.camera = cam
+local lens = { fov = 60 }
+rawset(cam, "_shake", 0)
+function cam.lens(t) for k, v in t do lens[k] = v end if t.fov then lens.ortho = nil end E.setLens(t) end
+function cam.shake(amount) rawset(cam, "_shake", math.min(cam._shake + amount, 2)) end
+function cam.toScreen(p) return E.project(p) end
+-- Rigs run after everything else each frame. Set world.camera.rig to a function(cam, dt) for full control.
+world.rigs = {}
+function world.rigs.first(target, o)
+	o = o or {}
+	local yaw, pitch = target.rot.y, 0
+	return function(c, dt)
+		local l = input.look()
+		yaw += l.x
+		pitch = clamp(pitch + l.y, -88, 88)
+		c.yaw, c.pitch = yaw, pitch
+		target.rot = vec3(0, yaw, 0)
+		c.pos = target.worldPos + vec3(0, o.height or 1.65, 0)
+		c.rot = vec3(pitch, yaw, 0)
+	end
+end
+function world.rigs.third(target, o)
+	o = o or {}
+	local yaw, pitch, dist = o.yaw or target.rot.y, o.pitch or -15, o.distance or 4.5
+	local at = target.worldPos
+	return function(c, dt)
+		local l = input.look()
+		yaw += l.x
+		pitch = clamp(pitch + l.y, o.minPitch or -70, o.maxPitch or 60)
+		c.yaw, c.pitch = yaw, pitch
+		at = at + (target.worldPos - at) * (1 - math.exp(-(o.smooth or 18) * dt))
+		local q = quat(vec3(pitch, yaw, 0))
+		local pivot = at + vec3(0, o.height or 1.5, 0) + q.right * (o.shoulder or 0)
+		local want = o.distance or 4.5
+		local h = world.ray(pivot, -q.forward, want, { radius = 0.2, ignore = target, mask = o.mask })
+		local d = if h then math.max(h.dist - 0.05, 0.3) else want
+		dist = if d < dist then d else damp(dist, d, 6, dt)
+		c.pos = pivot - q.forward * dist
+		c.rot = vec3(pitch, yaw, 0)
+	end
+end
+function world.rigs.top(target, o)
+	o = o or {}
+	local at = target.worldPos
+	return function(c, dt)
+		at = at + (target.worldPos + (o.lead or zero) - at) * (1 - math.exp(-(o.smooth or 8) * dt))
+		local q = quat(vec3(-(o.angle or 60), o.yaw or 0, 0))
+		c.pos = at - q.forward * (o.distance or 16)
+		c.quat = q
+	end
+end
+function world.rigs.side(target, o)
+	o = o or {}
+	local at = target.worldPos
+	return function(c, dt)
+		at = at + (target.worldPos - at) * (1 - math.exp(-(o.smooth or 6) * dt))
+		c.pos = at + vec3(0, o.height or 2, o.distance or 12)
+		c.rot = vec3(o.pitch or -5, 0, 0)
+	end
+end
+function world.rigs.orbit(center, o)
+	o = o or {}
+	local a = o.yaw or 0
+	return function(c, dt)
+		a += (o.speed or 20) * dt
+		local q = quat(vec3(-(o.angle or 20), a, 0))
+		local p = if type(center) == "vector" then center else center.worldPos
+		c.pos = p - q.forward * (o.distance or 8)
+		c.quat = q
+	end
+end
+-- Flies through {pos=, look=, time=} shots with smooth motion.
+function world.rigs.path(shots, done)
+	local pts, looks, total = {}, {}, 0
+	for i, s in shots do pts[i], looks[i] = s.pos, s.look if i > 1 then total += s.time or 3 end end
+	local p, l, t = geo.spline(pts, 200), geo.spline(looks, 200), 0
+	return function(c, dt)
+		t = math.min(t + dt, total)
+		local x = smoothstep(0, total, t) * 199 + 1
+		local i = math.min(math.floor(x), 199)
+		c.pos = p[i]:lerp(p[i + 1], x - i)
+		c:lookAt(l[i]:lerp(l[i + 1], x - i))
+		if t >= total and done then local d = done done = nil d() end
+	end
+end
+
+---------------------------------------------------------------- environment, assets, saving
+local envNow = {}
+-- world.env({sunElevation=20, fog=0.01}) changes only what is given.
+function world.env(t)
+	if t.preset then
+		local presets = require("env")
+		local p = presets[t.preset]
+		if not p then local l = {} for k in presets do table.insert(l, k) end error(E.unknown("env preset", t.preset, l), 2) end
+		local m = table.clone(p)
+		for k, v in t do if k ~= "preset" then m[k] = v end end
+		t = m
+	end
+	for k, v in t do envNow[k] = v end
+	E.env(t)
+end
+function world.getEnv() return table.clone(envNow) end
+function world.sunDir() return E.sunDir() end
+function world.material(name, t) E.defineMaterial(name, t) return name end
+function world.texture(name, t) E.defineTexture(name, t) return name end
+function world.modelInfo(id, params) return E.modelInfo(id, params) end
+-- The geometry of a model as an editable Geo, e.g. for fracturing.
+function world.modelGeo(id, params) return E.modelGeo(id, params) end
+function world.save(name, data) E.save(name, data) end
+function world.loadSave(name) return E.loadSave(name) end
+function world.timeScale(s) E.timeScale(s) end
+function world.screen() return E.screenSize() end
+
+-- Swaps an entity for physical chunks of its own shape.
+function world.shatter(e, o)
+	o = o or {}
+	local g = o.geo or world.modelGeo(o.model or e.name, o.params)
+	local pos, q, sc = e.worldPos, e.worldQuat, e.scale
+	local vel = e.vel
+	local parts = g:clone():scale(sc):fracture({ pieces = o.pieces or 14, seed = o.seed or 1, inner = o.inner or "", focus = o.at and e:toLocal(o.at) })
+	e:destroy()
+	local out = {}
+	for i, p in parts do
+		local c = p.center
+		p:move(-c)
+		local at = pos + q * c
+		local s = world.spawn({ name = "shard", model = p, pos = at, rot = q, tags = { "shard" }, body = { type = "dynamic", shape = "hull", mass = math.max(p.volume * (o.density or 800), 0.05) } })
+		local away = if o.at then (at - o.at):unit() else (at - pos):unit()
+		s.vel = vel + away * (o.power or 4) + vec3(0, (o.power or 4) * 0.4, 0)
+		if o.life ~= false then world.after((o.life or 6) + i * 0.05, function() if s.alive then world.tween(s, { scale = vec3(0.01, 0.01, 0.01) }, 0.4, "in", function() s:destroy() end) end end) end
+		out[i] = s
+	end
+	return out
+end
+
+---------------------------------------------------------------- scenes
+function world.scene() return world._scene end
+function world.clear()
+	for _, e in table.clone(byId) do if e ~= cam and not rawget(e, "_parent") then e:destroy() end end
+	table.clear(scripts) table.clear(timers) table.clear(tweens) table.clear(updates) table.clear(events) table.clear(tags)
+	for id, e in table.clone(byId) do if e ~= cam then byId[id] = nil end end
+	E.clear()
+	cam.rig = nil
+	rawset(cam, "_shake", 0)
+	world.emitClear()
+end
+function world.emitClear() end
+-- Loads scenes/<name>.luau: a function(world), or a table { env = {...}, build = function(world) end, entities = {...} }.
+function world.load(name)
+	world.clear()
+	world._scene = name
+	local s = E.load("scenes", name)
+	world.env({})
+	if type(s) == "function" then s(world) return end
+	check(`scenes/{name}`, s, set("env", "build", "entities", "title"))
+	if s.env then world.env(s.env) end
+	for _, e in s.entities or {} do local c = table.clone(e) local n = c.prefab c.prefab = nil if n then world.spawn(n, c) else world.spawn(c) end end
+	if s.build then s.build(world) end
+end
+
+E.setStart(function(scene)
+	local g = E.load("", "game")
+	check("game.luau", g, set("title", "start", "input", "description", "window", "init", "version"))
+	for k, v in g.input or {} do input.actions[k] = v end
+	if g.init then g.init(world) end
+	world.load(scene or g.start or "main")
+end)
+
+---------------------------------------------------------------- frame hooks
+local function sweep(list) for i = #list, 1, -1 do if list[i].dead or list[i]._dead then table.remove(list, i) end end end
+
+local function tick(dt)
+	now += dt
+	frame += 1
+	world.dt, world.time, world.frame = dt, now, frame
+	for _, t in table.clone(timers) do
+		if not t.dead and now >= t.at then
+			if t.every then t.at += t.every else t.dead = true end
+			local ok, r = guard("timer", t.f)
+			if not ok or r == false then t.dead = true end
+		end
+	end
+	sweep(timers)
+	for _, x in tweens do
+		if getmetatable(x.target) == Entity and byId[x.target.id] ~= x.target then x.dead = true continue end
+		x.t += dt
+		local k = x.ease(math.min(x.t / x.dur, 1))
+		for p, v in x.to do local a = x.from[p] x.target[p] = a + (v - a) * k end
+		if x.t >= x.dur then x.dead = true if x.done then guard("tween done", x.done) end end
+	end
+	sweep(tweens)
+	for _, s in table.clone(scripts) do
+		if s._dead or not s.update then continue end
+		local ok, r = pcall(s.update, s, dt)
+		if not ok then
+			-- One report per script, then stop it, so a broken behaviour cannot flood the log.
+			fail(`scripts/{s._name} update (stopped)`, r)
+			s._dead = true
+		end
+	end
+	sweep(scripts)
+	for _, u in table.clone(updates) do if not u.dead and not guard("onUpdate", u.f, dt) then u.dead = true end end
+	sweep(updates)
+	if cam.rig and not guard("camera rig", cam.rig, cam, dt) then cam.rig = nil end
+	local s = cam._shake
+	if s > 0.001 then
+		local t = now * 28
+		local k = s * s
+		cam.pos += (cam.right * noise.perlin(vec3(t, 0, 0)) + cam.up * noise.perlin(vec3(0, t, 5))) * k * 0.35
+		cam.quat = cam.quat * quat(vec3(noise.perlin(vec3(t, 9, 0)) * k * 3, noise.perlin(vec3(9, t, 0)) * k * 3, noise.perlin(vec3(3, 3, t)) * k * 4))
+		rawset(cam, "_shake", s * math.exp(-5 * dt))
+	end
+end
+
+local function fixed(dt)
+	for _, s in table.clone(scripts) do
+		if not s._dead and s.fixed and not guard(`scripts/{s._name} fixed`, s.fixed, s, dt) then s._dead = true end
+	end
+end
+
+local function contact(a, b, start, sensor, speed)
+	local x, y = byId[a], byId[b]
+	if not x or not y then return end
+	local name = if sensor then (if start then "onTrigger" else "onTriggerEnd") elseif start then "onHit" else nil
+	if not name then return end
+	x:send(name, y, speed)
+	if byId[b] == y then y:send(name, x, speed) end
+end
+
+local function anim(id, name)
+	local e = byId[id]
+	if e then e:send("onAnim", name) end
+end
+
+world.dt, world.time, world.frame = 0, 0, 0
+_G.world = world
+_G.input = input
+return { tick = tick, fixed = fixed, contact = contact, anim = anim }
