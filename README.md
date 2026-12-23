@@ -7,7 +7,7 @@ Models, textures, materials, animation, particles, sound and gameplay are all pl
 ## Set up
 1. Install [Rust](https://rustup.rs). On Linux also: `sudo apt install clang mold libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev`
 2. Build once: `cargo build --release` (the first build takes several minutes)
-3. Play one of the samples (on Windows, leave off the `./`):
+3. Play one of the samples (on Windows, type `.\ultra` instead of `./ultra`):
    - `./ultra play blacksite`: realistic body-cam shooter, forest and derelict facility
    - `./ultra play longshadow`: open world with gliding, wolves and a moving sun
    - `./ultra play neon`: top-down waves in a rain-soaked city

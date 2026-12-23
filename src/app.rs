@@ -54,6 +54,9 @@ pub fn show_colliders(w: &mut World, on: bool) {
     w.resource_mut::<GizmoConfigStore>().config_mut::<avian3d::prelude::PhysicsGizmos>().0.enabled = on;
 }
 
+#[derive(Component)]
+struct Loading;
+
 /// Plays a game in a window.
 pub fn run_window(root: &Path, game: Option<String>, scene: Option<String>, edit: bool) {
     let games = crate::agent::games(root);
@@ -65,9 +68,25 @@ pub fn run_window(root: &Path, game: Option<String>, scene: Option<String>, edit
     if edit {
         crate::editor::install(&mut app, root, &game, scene.clone());
     }
-    app.add_systems(Startup, move |w: &mut World| {
-        if let Err(e) = script::load_game(w, &game, scene.as_deref()) {
-            eprintln!("{e}");
+    // Building a level can take a while the first time, so the window says so before it starts.
+    let title = game.to_uppercase();
+    app.add_systems(Startup, move |mut c: Commands| {
+        c.spawn((Loading, Node { width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column, row_gap: px(14), ..default() }, BackgroundColor(Color::BLACK), GlobalZIndex(i32::MAX)))
+            .with_children(|p| {
+                p.spawn((Text::new(title.clone()), TextFont { font_size: FontSize::Px(44.0), ..default() }, TextColor(Color::srgb(0.9, 0.9, 0.88))));
+                p.spawn((Text::new("Loading. The first start builds everything and takes longest."), TextFont { font_size: FontSize::Px(17.0), ..default() }, TextColor(Color::srgb(0.55, 0.55, 0.53))));
+            });
+    });
+    app.add_systems(First, move |w: &mut World, mut frame: Local<u32>| {
+        *frame += 1;
+        // A few frames get the text onto the screen.
+        if *frame == 6 {
+            if let Err(e) = script::load_game(w, &game, scene.as_deref()) {
+                logs::push("error", e);
+            }
+        } else if *frame == 9 {
+            let old: Vec<Entity> = w.query_filtered::<Entity, With<Loading>>().iter(w).collect();
+            old.into_iter().for_each(|e| { w.despawn(e); });
         }
     });
     app.add_systems(Last, move || {
