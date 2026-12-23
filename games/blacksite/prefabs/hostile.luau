@@ -1,0 +1,1 @@
+return { model = "soldier", params = { pack = false, enemy = true, cloth = "#3f413b", gear = "#33342e", helmet = "#3a3b35", mask = "#1c1c1b", seed = 4 }, body = { type = "character", shape = { type = "capsule", radius = 0.32, height = 1.8, at = vec3(0, 0.9, 0) } } }

@@ -1,0 +1,1 @@
+return { range = 30, reverb = 0.05, layers = { { wave = "noise", length = 0.10, attack = 0.002, decay = 0.026, volume = 0.6, lowpass = { 1500, 300 } }, { wave = "crackle", length = 0.17, attack = 0.012, decay = 0.05, volume = 0.75, highpass = 900, lowpass = 5200 }, { wave = "sine", freq = { 95, 50 }, length = 0.08, decay = 0.025, volume = 0.5 } } }

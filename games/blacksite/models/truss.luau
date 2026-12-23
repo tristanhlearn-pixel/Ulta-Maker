@@ -1,0 +1,4 @@
+return { params = { span = 20, h = 1.1 }, masks = true, build = function(p) local l = {} local n = math.floor(p.span / 1.25)
+	local function ang(a, b, w) local d = b - a local L = d:length() table.insert(l, (geo.box(w, 0.010, L, { bevel = 0.001 }) + geo.box(0.010, w, L, { bevel = 0.001 }):move(vec3(-w / 2, w / 2, 0))):rotate(lookRotation(d, vec3(0, 0, 1)).euler):move((a + b) / 2)) end
+	for _, y in { 0, p.h } do ang(vec3(-p.span / 2, y, 0), vec3(p.span / 2, y, 0), 0.13) end for i = 0, n - 1 do local x0, x1 = -p.span / 2 + i * p.span / n, -p.span / 2 + (i + 1) * p.span / n ang(vec3(x0, 0, 0), vec3((x0 + x1) / 2, p.h, 0), 0.065) ang(vec3((x0 + x1) / 2, p.h, 0), vec3(x1, 0, 0), 0.065) table.insert(l, geo.box(0.24, 0.20, 0.012, { bevel = 0.002 }):move(vec3(x0, 0.05, 0.01))) end
+	return geo.merge(l):mat("rust") end }

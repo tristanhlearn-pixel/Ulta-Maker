@@ -1,0 +1,1 @@
+return { layers = { { wave = "noise", length = 0.07, attack = 0.02, decay = 0.02, volume = 0.22, lowpass = 3800, highpass = 600 }, { wave = "noise", delay = 0.075, length = 0.05, decay = 0.012, volume = 0.9, lowpass = 5200, highpass = 400, drive = 2 }, { wave = "triangle", delay = 0.075, freq = { 330, 170 }, length = 0.09, decay = 0.028, volume = 0.6 } } }

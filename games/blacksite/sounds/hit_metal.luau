@@ -1,0 +1,1 @@
+return { range = 80, reverb = 0.2, layers = { { wave = "noise", length = 0.03, attack = 0, decay = 0.006, volume = 0.8, highpass = 2500, drive = 3 }, { wave = "sine", freq = { 2350, 2280 }, fm = { 1.6, 0 }, fmRatio = 1.41, length = 0.7, decay = 0.17, volume = 0.45 }, { wave = "sine", freq = { 5200, 1500 }, length = 0.35, attack = 0.02, decay = 0.10, volume = 0.13 } } }

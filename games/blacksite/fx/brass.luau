@@ -1,0 +1,1 @@
+return { burst = 1, life = 2.6, speed = { 2.3, 3.4 }, spread = 9, gravity = 9.8, size = 1, spin = { 500, 1500 }, mesh = geo.lathe({ { 0, 0 }, { 0.0046, 0 }, { 0.0046, 0.0320 }, { 0.0030, 0.0360 }, { 0.0030, 0.0440 }, { 0, 0.0440 } }, { segs = 8, smooth = 40 }):recenter():mat("#b98a3c metal=1 rough=0.28"), collide = true, bounce = 0.35 }

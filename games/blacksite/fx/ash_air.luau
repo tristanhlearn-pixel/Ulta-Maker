@@ -1,0 +1,2 @@
+-- Flakes of ash and motes drifting through the light, following the player.
+return { rate = 34, life = { 6, 11 }, max = 420, speed = { 0, 0.15 }, shape = { type = "box", size = vec3(26, 9, 26) }, gravity = 0.03, turbulence = { strength = 0.35, scale = 2.5, speed = 0.2 }, size = { 0.006, 0.020 }, spin = { -120, 120 }, sprite = "flame", lit = true, color = { "#4d4b49", "#a5a29e" }, alpha = { { 0, 0 }, { 0.15, 0.85 }, { 0.85, 0.85 }, { 1, 0 } } }

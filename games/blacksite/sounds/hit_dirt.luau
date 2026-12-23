@@ -1,0 +1,1 @@
+return { range = 60, layers = { { wave = "noise", length = 0.12, decay = 0.028, volume = 0.8, lowpass = { 2400, 400 } }, { wave = "crackle", delay = 0.04, length = 0.35, decay = 0.10, volume = 0.4, highpass = 1200 } } }

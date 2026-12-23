@@ -1,0 +1,1 @@
+return { color = "#15120d", rough = 0.06, metal = 0.6, reflectance = 0.8, clearcoat = 1, surface = [[ let r = pow(1.0 - abs(dot(c.view, s.normal)), 2.0); s.albedo = mix(vec3<f32>(0.030, 0.022, 0.012), vec3<f32>(0.30, 0.17, 0.06), r); let d = fbm2(c.uv * 70.0, 4); s.rough = 0.07 + smoothstep(0.0, 0.5, d) * 0.25; ]] }

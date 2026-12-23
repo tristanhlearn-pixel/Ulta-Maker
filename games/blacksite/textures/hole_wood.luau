@@ -1,0 +1,2 @@
+return { size = 256, clamp = true, relief = 0.10, code = [[ let q = uv * 2.0 - 1.0; let a = atan2(q.y, q.x); let r = length(q); let d = r + fbm2(vec2<f32>(cos(a), sin(a)) * 2.2, 4) * 0.28; let hole = smoothstep(0.17, 0.09, d); let crater = smoothstep(0.62, 0.40, d);
+	s.albedo = mix(vec3<f32>(0.012), vec3<f32>(0.30, 0.22, 0.14), smoothstep(0.10, 0.20, d)) * (0.8 + 0.5 * noise2(uv * 40.0)); s.alpha = crater; s.height = 0.55 - hole * 0.5 - crater * 0.18 * smoothstep(0.7, 0.1, d); s.rough = 0.95; ]] }

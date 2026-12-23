@@ -1,0 +1,6 @@
+-- Octagonal-chamfered concrete column; `wreck` blasts a corner away and exposes the cage of rebar.
+return { params = { h = 8, w = 0.62, wreck = 0, seed = 1 }, masks = true, shape = "mesh", build = function(p)
+	local s = sdf.box(p.w, p.h, p.w, { round = 0.035 }):move(vec3(0, p.h / 2, 0)):union(sdf.box(p.w * 1.5, 0.45, p.w * 1.5, { round = 0.03 }):move(vec3(0, p.h - 0.2, 0)), 0.02):union(sdf.box(p.w * 1.28, 0.24, p.w * 1.28, { round = 0.025 }):move(vec3(0, 0.1, 0)), 0.01) local extra = {}
+	if p.wreck > 0 then local r = rng(p.seed) for i = 1, 6 do s = s:subtract(sdf.sphere(r:range(0.12, 0.30) * p.wreck):move(vec3(p.w * 0.5, r:range(0.8, 2.6), p.w * r:range(0.1, 0.5))):roughen({ amp = 0.06, scale = 0.10, octaves = 3, seed = i }), 0.012) end for _, q in { { 0.36, 0.36 }, { 0.36, 0.10 }, { 0.10, 0.36 } } do table.insert(extra, geo.cylinder(0.012, 2.6, { segs = 8 }):move(vec3(p.w * q[1], 1.7, p.w * q[2]))) end for y = 0, 7 do table.insert(extra, geo.torus(p.w * 0.36, 0.005, { segs = 4, sides = 5 }):rotate(vec3(0, 45, 0)):move(vec3(0, 0.8 + y * 0.26, 0))) end end
+	local g = s:geo({ voxel = 0.045, sharp = 1, smooth = 35 }):simplify(0.35):mat("concrete") if #extra > 0 then g = g + geo.merge(extra):mat("rust") end return g
+end }
