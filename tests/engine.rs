@@ -124,6 +124,8 @@ fn physics_input_and_playtests() {
     // by a script happens at the end of the frame with its own time budget.
     e.ok("exec", json!({"code": "world.material('m1', {uniforms={heat=0}, surface='s.albedo *= 1.0 + heat;'}) for _, order in {{'m1', '#fff'}, {'#fff', 'm1'}} do local q = world.spawn({name='two', model=geo.box(1,1,1):mat(order[1]) + geo.sphere(1):mat(order[2])}) q:set('heat', 1) end"}));
     e.ok("play", json!({"steps": [{"exec": "world.after(0.05, function() world.reached = true world.load('main') world.after(0, function() end) end)"}, {"wait": 0.3}, {"expect": "world.reached and world.scene() == 'main' and #world.all('player') == 1"}]}));
+    // The compiler must not shortcut `world.a.b`, which would lose the parts of a stored vector.
+    e.ok("exec", json!({"code": "world.kept = vec3(1, 2, 3) local f = function() return world.kept.y end assert(f() == 2) world.kept = vec3(4, 5, 6) assert(f() == 5)"}));
     // The same input gives the same result.
     let run = |e: &mut Engine| e.ok("play", json!({"steps": [{"hold": "W", "for": 0.7}, {"hold": "D", "for": 0.4}, {"log": "world.find('player').pos"}]}))["text"].as_str().unwrap().lines().next().unwrap().to_string();
     assert_eq!(run(&mut e), run(&mut e));
@@ -170,4 +172,31 @@ fn mcp_handshake_is_fast_and_complete() {
     assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("sdf"));
     let _ = c.kill();
     let _ = c.wait();
+}
+
+#[test]
+fn every_template_plays() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    for t in ["empty", "fps", "topdown", "openworld"] {
+        let g = format!("new_{t}");
+        e.ok("project", json!({"action": "new", "game": g, "template": t}));
+        let steps = if t == "empty" { json!([{"wait": 0.5}, {"expect": "world.find('cube') ~= nil"}]) } else { json!([{"wait": 0.4}, {"exec": "world.p0 = world.find('player').pos"}, {"hold": ["W", "Mouse1"], "for": 1.0}, {"expect": "world.find('player').pos:dist(world.p0) > 1"}, {"expect": "math.abs(world.find('player').pos.y - world.p0.y) < 3"}]) };
+        e.ok("play", json!({"game": g, "steps": steps}));
+    }
+}
+
+#[test]
+fn exports_are_complete_and_never_overwrite() {
+    let d = project(&[("game.luau".into(), "return { start = 'main' }".into()), ("scenes/main.luau".into(), "return function(world) end".into())]);
+    let run = |out: &Path| Command::new(env!("CARGO_BIN_EXE_ultra")).args(["export", "doc"]).arg(out).arg("--root").arg(d.path()).output().unwrap();
+    let out = d.path().join("out");
+    assert!(run(&out).status.success());
+    for f in ["data/autoplay", "data/games/doc/game.luau", "data/library/models/human.luau"] { assert!(out.join(f).is_file(), "{f}"); }
+    assert!(run(&out).status.success(), "exporting again replaces the earlier export");
+    let other = d.path().join("mine");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("thesis.txt"), "keep").unwrap();
+    assert!(!run(&other).status.success());
+    assert_eq!(std::fs::read_to_string(other.join("thesis.txt")).unwrap(), "keep");
 }

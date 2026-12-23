@@ -233,7 +233,7 @@ impl Session {
     fn exec(&mut self, a: Value, r: &mut Reply) -> Out {
         let a: Exec = args(a)?;
         let e = self.open(a.game, a.scene, a.fresh, r)?;
-        let v = script::exec(e.world(), &a.code, Duration::from_secs(60))?;
+        let v = script::exec(e.world(), &a.code, Duration::from_secs(25))?;
         if !v.is_empty() {
             r.line(v);
         }

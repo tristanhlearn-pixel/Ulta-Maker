@@ -128,24 +128,31 @@ pub fn erode(h: &mut [f32], n: usize, cell: f32, drops: u32, seed: u32) -> Vec<f
             let k = p.x as usize + p.y as usize * n;
             flow[k] += water;
             let dh = at(h, q.x, q.y).0 - h0;
-            let cap = (-dh).max(0.008) * speed * water * 5.0;
+            // Cliffs would otherwise fill a drop with more rock than any slope below can take.
+            let cap = (-dh).clamp(0.008, 0.5) * speed.min(4.0) * water * 1.6;
             let (u, v) = (p.x.fract(), p.y.fract());
             if load > cap || dh > 0.0 {
-                let d = if dh > 0.0 { dh.min(load) } else { (load - cap) * 0.25 };
+                // Never build higher than the ground just left, or spikes grow and feed on themselves.
+                let d = if dh > 0.0 { (dh * 0.9).min(load) } else { ((load - cap) * 0.25).min(0.02 - dh * 0.4) };
                 load -= d;
                 h[k] += d * (1.0 - u) * (1.0 - v);
                 h[k + 1] += d * u * (1.0 - v);
                 h[k + n] += d * (1.0 - u) * v;
                 h[k + n + 1] += d * u * v;
             } else {
-                let d = ((cap - load) * 0.32).min(-dh);
+                let d = ((cap - load) * 0.32).min(-dh * 0.5);
+                // Water cannot dig below where it is about to flow, so valleys drain instead of
+                // turning into pits.
+                let floor = h0 + dh;
                 for (x, y, w) in &brush {
                     let (i, j) = (p.x as i32 + x, p.y as i32 + y);
                     if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n {
-                        h[i as usize + j as usize * n] -= d * w / total;
+                        let v = &mut h[i as usize + j as usize * n];
+                        let take = (d * w / total).min(*v - floor).max(0.0);
+                        *v -= take;
+                        load += take;
                     }
                 }
-                load += d;
             }
             speed = (speed * speed - dh * 6.0).max(0.0).sqrt().min(8.0);
             water *= 0.985;
@@ -792,7 +799,12 @@ mod tests {
         let mut h: Vec<f32> = (0..n * n).map(|i| { let p = vec3((i % n) as f32, (i / n) as f32, 0.0) * 0.03; ugeo::noise::fbm(p, 5, 0.5, 2.0, 1) * 40.0 + 40.0 }).collect();
         let before = h.clone();
         let flow = erode(&mut h, n, 4.0, 30_000, 1);
-        assert!(h.iter().all(|x| x.is_finite() && *x > -60.0 && *x < 160.0));
+        let (lo, hi) = before.iter().fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+        let (l2, h2) = h.iter().fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+        assert!(l2 > lo - 8.0 && h2 < hi + 3.0, "{lo}..{hi} became {l2}..{h2}");
+        // No needles: every point stays close to its neighbours.
+        let spike = (n + 1..n * n - n - 1).filter(|i| i % n > 0 && i % n < n - 1).map(|i| (h[i] - (h[i - 1] + h[i + 1] + h[i - n] + h[i + n]) / 4.0).abs()).fold(0.0, f32::max);
+        assert!(spike < 6.0, "spike of {spike} m");
         let moved = h.iter().zip(&before).map(|(a, b)| (a - b).abs()).sum::<f32>() / (n * n) as f32;
         assert!(moved > 0.05, "moved {moved}");
         assert!(flow.iter().all(|f| (0.0..=1.0).contains(f)) && flow.iter().any(|f| *f > 0.5));

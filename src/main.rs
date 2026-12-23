@@ -5,6 +5,7 @@ mod app;
 mod audio;
 mod editor;
 mod env;
+mod export;
 mod fx;
 mod gi;
 mod gltf_in;
@@ -25,6 +26,8 @@ use std::path::PathBuf;
 const HELP: &str = "Ultra Maker
 
   ultra play <game> [scene]       run a game in a window
+  ultra edit <game> [scene]       open it in the editor
+  ultra export <game> [folder]    make a standalone copy to share
   ultra mcp                       MCP server for Claude Code, Codex and other agents (stdio)
 
 The same operations agents use, from a shell (images are saved to .ultra/shots):
@@ -40,6 +43,9 @@ The same operations agents use, from a shell (images are saved to .ultra/shots):
 ";
 
 fn main() {
+    if std::env::args().len() == 1 && let Some((root, game)) = export::bundled() {
+        return app::run_window(&root, Some(game), None, false);
+    }
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let mut root = None;
     if let Some(i) = a.iter().position(|x| x == "--root") {
@@ -57,6 +63,10 @@ fn main() {
         Some("engine") => return agent::serve(&root),
         Some("mcp") => return agent::mcp::serve(&root),
         Some("play") => return app::run_window(&root, arg(1), arg(2), false),
+        Some("export") => {
+            match export::run(&root, &arg(1).unwrap_or_default(), arg(2)) { Ok(t) => println!("{t}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
+            return;
+        }
         Some("edit") => return app::run_window(&root, arg(1), arg(2), true),
         Some("exec") => ("exec", with_game(json!({"code": arg(2).unwrap_or_default()}))),
         Some("look") => ("look", with_game(parse(arg(2)))),

@@ -179,7 +179,7 @@ pub fn load_def(world: &mut World, kind: &str, id: &str) -> LuaResult<LuaTable> 
 
 fn new_vm(world: &mut World) -> LuaResult<Vm> {
     let lua = Lua::new();
-    lua.set_compiler(mlua::chunk::Compiler::new().set_optimization_level(2).set_debug_level(1).set_type_info_level(1).set_vector_ctor("vector.create"));
+    lua.set_compiler(mlua::chunk::Compiler::new().set_optimization_level(2).set_debug_level(1).set_type_info_level(1).set_vector_ctor("vector.create").set_mutable_globals(["world", "input"].map(String::from).to_vec()));
     lua.enable_jit(true);
     lua.set_interrupt(|_| {
         if DEADLINE.get().is_some_and(|d| Instant::now() > d) {
