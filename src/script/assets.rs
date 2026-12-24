@@ -306,8 +306,9 @@ pub fn material(world: &mut World, lua: &Lua, id: &str) -> LuaResult<Mat> {
     let spec = match inline {
         Some(s) => s,
         None => match quick_material(lua, id)? {
-            Some(s) => s,
-            None => {
+            // Some materials are called like a colour, such as "gold"; those are meant then.
+            Some(s) if !(id.chars().all(char::is_alphanumeric) && super::list(world, "materials").iter().any(|m| m == id)) => s,
+            _ => {
                 let t = super::load_def(world, "materials", id)?;
                 material_spec(world, &format!("materials/{id}"), t)?
             }

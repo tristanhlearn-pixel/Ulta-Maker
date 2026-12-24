@@ -239,6 +239,10 @@ fn everything_draws_within_the_limits_of_older_macs() {
     e.ok("look", json!({"asset": "materials/glass, materials/carpaint, materials/rock, materials/water, materials/heat_haze, materials/foliage_leaves", "size": [96, 64]}));
     e.ok("look", json!({"asset": "fx/explosion", "frames": 2, "size": [96, 64]}));
     e.ok("look", json!({"asset": "post/crt", "size": [96, 64]}));
+    // A material called like a colour is the material: gold reflects, where the colour is only yellow.
+    let shot = |e: &mut Engine, m: &str| e.ok("look", json!({"asset": m, "size": [96, 64]}))["images"][0].as_str().unwrap().to_string();
+    e.ok("exec", json!({"code": "world.material('yellow_paint', { color = 'gold' })"}));
+    assert!(shot(&mut e, "materials/gold") != shot(&mut e, "materials/yellow_paint"));
 }
 
 #[test]
