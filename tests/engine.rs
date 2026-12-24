@@ -170,7 +170,7 @@ fn mistakes_are_explained() {
     let t = e.fails("world.texture('t', { code = [[s.height = 0.5\ns.rough = 1.0;]] }) world.material('m', { texture = 't' })");
     assert!(t.contains("code line"), "{t}");
     // A material's own values win over the engine's names.
-    e.ok("exec", json!({"code": "world.material('m', { uniforms = { origin = vec3(0,0,0), color = '#ff0000', time = 2 }, vertex = 'p += origin;', surface = [[s.albedo = color * time;]] }) world.spawn({ name = 'm', model = geo.box(1, 1, 1), material = 'm' })"}));
+    e.ok("exec", json!({"code": "world.material('m', { uniforms = { origin = vec3(0,0,0), tint = '#ff0000' }, vertex = 'p += origin;', surface = [[s.albedo = tint + origin;]] }) world.spawn({ name = 'm', model = geo.box(1, 1, 1), material = 'm' })"}));
     e.ok("look", json!({"size": [64, 36]}));
     // They can be set on an object that was given the material, and on one based on another.
     e.ok("exec", json!({"code": "world.material('v', { base = 'lava', uniforms = { crust = 0.2 } }) local a = world.spawn({ name = 'a', model = geo.box(1, 1, 1), material = 'v', set = { hot = '#00ff00' } }) a:set('crust', 0.7)"}));

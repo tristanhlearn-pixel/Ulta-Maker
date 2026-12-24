@@ -13,7 +13,7 @@ games/mygame/
 library/               the same folders, shared by all games
 ```
 
-An id is the path without extension: `models/props/barrel.luau` is `"props/barrel"`. A game's file wins over a library file with the same name, so copy a library asset into the game to change it.
+An id is the path without extension: `models/props/barrel.luau` is `"props/barrel"`. A game's file wins over a library file with the same name, so a copy in the game changes it there. Often a variant is enough: `return { base = "lava", uniforms = { hot = "#7dff3a" } }`. **Read the `library` page before making a material, effect or filter: there are over a hundred ready to use.**
 
 Units: metres, seconds, degrees, kilograms. Y is up, -Z is forward, X is right. Rotations are `vec3(pitch, yaw, roll)`; yaw 90 faces -X. Colours are `"#ff8800"`, a basic name, or linear `vec3(r, g, b)`.
 
@@ -23,7 +23,7 @@ Units: metres, seconds, degrees, kilograms. Y is up, -Z is forward, X is right. 
 3. `play` with scripted input and `expect` checks for behaviour.
 4. `project check` before finishing: it builds every asset, used or not.
 
-If the user has the editor open (`./ultra edit mygame`), pass `live: true` to `inspect`, `look` or `exec` to work in their window. `inspect` then starts with what they have selected and any changes they made by hand; write those into the files.
+If the user has the application open, pass `live: true` to `inspect`, `look` or `exec` to work in their window. `inspect` then starts with what they have selected and any changes they made by hand; write those into the files.
 
 To test a whole game, write a small bot in Luau that plays by the player's rules and run it with `play`; `games/blacksite/lib/bot.luau` is an example.
 
@@ -72,5 +72,8 @@ end }
 ## Games to learn from
 `games/blacksite` realistic first-person shooter: weapon handling, squad and enemy AI, baked interiors, body-cam look. `games/neon` top-down waves: many lights, wet streets, upgrades. `games/longshadow` open world: large terrain, day cycle, gliding, melee, animals.
 
+## Giving it to people
+`./ultra export mygame windows mac linux` makes one `.exe`, one Mac application and one Linux file that need nothing installed; the user can also press Export in the application. The picture `icon.png` in the game folder becomes the icon (one is taken from the first scene if it is missing), `title` and `version` in `game.luau` the name and version.
+
 ## Where to read next
-`world` entities, scripts, time, events · `models` · `materials` · `textures` · `animation` · `effects` particles, trails, screen effects · `terrain` big worlds · `environment` sky, light, image look · `physics` · `controls` input and cameras · `audio` · `ui` · `ai` navigation · `performance`
+`library` everything ready to use · `world` entities, scripts, time, events · `models` · `materials` · `textures` · `animation` · `effects` particles, trails, screen effects · `terrain` big worlds · `environment` sky, light, image look · `physics` · `controls` input and cameras · `audio` · `ui` · `ai` navigation · `performance`

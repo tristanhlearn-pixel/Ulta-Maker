@@ -6,7 +6,7 @@
 |---|---|
 | `params` | defaults for `p`; each combination is built once and cached |
 | `build(p)` | returns a Geo, a list of Geos, or named parts: `{ body = geo, turret = { geo = g, pos = vec3(0,1,0), children = { barrel = {...} } } }`. Parts can be moved at run time with `e:part("turret").rot = ...` |
-| `masks = true` | bakes occlusion and edge wear for materials (`c.ao`, `c.edge`). Do this for props and characters |
+| `masks = true` | bakes occlusion and edge wear for materials (`c.ao`, `c.edge`). Do this for props and characters; bevel first, since wear sits on the bevels |
 | `lods` | automatic by default; `false`, or `{{ratio, distance}, ...}`. A table of params in place of the ratio rebuilds the model that way: `{{0.4, 20}, {{limbs = 8}, 60}}`. `lodScale` stretches the automatic distances |
 | `cull`, `shadows`, `shape` | draw distance, shadow casting, default collider |
 | `skeleton`, `clips` | see animation |

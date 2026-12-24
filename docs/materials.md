@@ -23,6 +23,8 @@ Code is WGSL statements placed inside the engine's shader, so lighting, shadows 
 `vertex` moves `p` (world position) and `n`; it reads `lp` (local position), `origin`, `uv`, `color`, `time`.
 `light` edits the final `color: vec4<f32>` after lighting, for toon bands, rims or holograms; it reads `s` and `c`.
 `behind(c)` is the distance to whatever is seen through this surface: water depth, soft shields.
+`scene(c, offset, blur)` is the picture behind this surface, bent by `offset` (in screen heights) and blurred by 0..1: heat haze, cloaks, frosted glass, refraction. Its colours are final, so set `s.unlit = true` and `fog = false`.
+Your uniforms may be named like the engine's inputs; yours win.
 WGSL needs `let` for constants, `var` for variables, and floats with a decimal point.
 
 ```lua file=materials/worn_doc.luau
@@ -53,7 +55,18 @@ return { color = "#e8a13c", light = [[ let l = luma(color.rgb); color = vec4<f32
 ```
 
 ## Noise library
-In every shader: `noise2 noise3 fbm2(p,oct) fbm3 ridged2 cells2(p)` (x distance, y border distance, zw random), `hash11 hash21 hash22 hash33 hash31`, `curl3`, `rot2(a)`, `remap sat luma smin hsv palette srgb(r,g,b)`, shapes `sd_box sd_line fill`, constant `TAU`. Tiling versions for textures: `tnoise tfbm tridged tcells(uv, freq) bricks(uv, cols, rows, mortar) hexes(uv, freq)`.
+In every shader: `noise2 noise3 fbm2(p,oct) fbm3(p,oct)` run from -1 to 1 around 0; **`noise2u noise3u fbm2u fbm3u` are the same from 0 to 1**, which is usually what you want for mixing. `ridged2 cells2(p)` (x distance, y border distance, zw random), `hash11 hash21 hash22 hash33 hash31`, `curl3`, `rot2(a)`, `remap sat luma smin hsv palette srgb(r,g,b)`, shapes `sd_box sd_line fill`, constant `TAU`. Tiling versions for textures: `tnoise tfbm tridged tcells(uv, freq) bricks(uv, cols, rows, mortar) hexes(uv, freq)`.
+
+## Starting from one
+`base` takes over another definition and changes some of it. It works in files and in code, and for materials, fx, post, textures, sounds and prefabs.
+```lua file=materials/acid_doc.luau
+return { base = "lava", uniforms = { hot = "#7dff3a", crust = 0.35 } }
+```
+```lua run
+local pool = world.spawn({ name = "pool", model = geo.cylinder(2, 0.2), material = "acid_doc", set = { size = 0.6 } })
+pool:set("crust", 0.5)
+world.material("haze_doc", { fog = false, surface = [[ s.unlit = true; s.albedo = scene(c, vec2<f32>(noise3(c.wpos * 6.0 + time), 0.0) * 0.02, 0.0); ]] })
+```
 
 ## Changing at run time
-`e:set("paint", "#ffffff")` affects one entity. `world.material("name", {...})` defines one from code. Library materials: `rock bark grass foliage_leaves foliage_pine water fabric skin leather eye trail`.
+`e:set("paint", "#ffffff")` affects one entity. `world.material("name", {...})` defines one from code. See the `library` page for more than forty ready-made ones, from `glass`, `carpaint` and `scifi_panel` to `forcefield`, `hologram`, `dissolve` and `portal`.

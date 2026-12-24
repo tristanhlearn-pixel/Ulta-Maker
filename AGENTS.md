@@ -9,7 +9,7 @@ Games are Luau and WGSL text in `games/<name>/`. No Rust and no compiling.
 3. Look at everything you make with `look`, and play it with `play`. Fix what you see. Report only what you have checked this way.
 4. Finish with `project` action `check`.
 
-Aim high: bevelled models with baked masks, layered textures, readable silhouettes, deliberate lighting, sound and feedback for every action. Reuse `library/` as a base and copy from it when a game needs its own version.
+Aim high: bevelled models with baked masks, layered textures, readable silhouettes, deliberate lighting, sound and feedback for every action. Read `docs library` before making a material, effect or screen filter: over a hundred are ready, and `{ base = "lava", uniforms = {...} }` makes a variant. Do not model humans; use the `droid` or creatures.
 
 Without MCP, the same tools work from a shell: `./ultra look mygame '{"asset":"models/tree"}'`, `./ultra test mygame '[{"wait":1},{"shot":"a"}]'`, `./ultra exec mygame 'return world.time'`, `./ultra check mygame`, `./ultra docs start`. Images are written to `.ultra/shots/`.
 
@@ -17,8 +17,10 @@ Without MCP, the same tools work from a shell: `./ultra look mygame '{"asset":"m
 - `crates/ugeo`: geometry kernel, no engine dependency. Test with `cargo test -p ugeo`.
 - `src/script`: Luau VM, bindings and `prelude.luau`. `src/agent`: tools and MCP. `src/shaders`: WGSL and WESL templates.
 - `src/{mat,tex,fx,post,terrain,env,anim,audio,ui,nav}.rs`: one system each.
+- `src/studio`: the application (start page, editor, asset browser, assistant). `src/{export,pack,zip,home}.rs`: exports, the files built into the program, the user's folder.
 - Bevy is pinned to 0.20; its source in `~/.cargo/registry` is the reliable reference.
 - New options go through `Opts` so typos are reported, and get a line in `docs/`. Code samples in `docs/` marked `run` or `file=` are executed by `cargo test`, so keep them working.
 - Tests: `cargo test -p ugeo` (geometry), `cargo test --test engine` (tools, manual samples), `cargo test --test games` (bots play every shipped game to the end; several minutes). Run the last one after touching scripts, physics or navigation.
+- `ULTRA_LIMITS=low` imposes the limits of older Macs; run anything that adds shader bindings with it.
 - Finished models are cached in `.ultra/cache`. Raise `Shape::VERSION` in `src/script/assets.rs` when the way meshes are built changes.
 - Without a GPU the first render takes 10-30 s while shaders compile on the CPU. That is normal.

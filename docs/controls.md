@@ -1,7 +1,7 @@
 # Input and cameras
 
 ## Input
-Actions are named in `game.luau`: `input = { dash = { "Q", "PadB" } }`. Built in: `jump fire aim reload use sprint crouch pause`.
+Actions are named in `game.luau`: `input = { dash = { "Q", "PadB" } }`. List them for players in `controls` (see ui, the pause menu). Built in: `jump fire aim reload use sprint crouch pause`.
 `input.down(n)`, `input.pressed(n)`, `input.released(n)` take an action or a key. Keys: letters, digits, `Space Shift Ctrl Alt Tab Enter Escape Up Down Left Right F1`..`F12`, `Mouse1 Mouse2 Mouse3`, `PadA PadB PadX PadY PadLB PadRB PadLT PadRT PadStart PadUp`...
 `input.move()` is WASD, arrows or left stick as `vec3(right, 0, back)`. `input.look()` is mouse or right stick in degrees. `input.wheel()`. `input.grab(true)` locks the mouse for first and third person. `input.cursorOn(y)` is where the cursor points on the ground plane, `input.cursorRay()` gives origin and direction.
 

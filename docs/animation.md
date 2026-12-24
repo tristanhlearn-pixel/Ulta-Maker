@@ -27,7 +27,7 @@ return { length = 1, loop = true,
 }
 ```
 `tracks` keys are `"bone.rot"`, `"bone.pos"` or `"bone.scale"` with `{time, value, ease}`; eases are `linear smooth step in out back`. `pose` computes bones with code. `events` arrive at `onAnim(event)`; one-shot clips also send `end:<clip>`.
-Library clips: `idle walk run sprint jump aim punch death`. View them with `look` asset `anims/run`, anim `droid`.
+For a character use the library's `droid` (params `paint accent glow height bulk heavy`), or build one on the same skeleton. Library clips: `idle walk run sprint jump aim punch death`. View them with `look` asset `anims/run`, anim `droid`.
 
 ## Playing
 ```lua run

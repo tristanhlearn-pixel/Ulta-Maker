@@ -42,7 +42,7 @@ local o = world.fx("orbit_doc", { pos = vec3(2, 0, 0) })
 o:stop()
 world.fx("explosion", { pos = vec3(0, 0, -20), scale = 1.5 })
 ```
-Convincing effects layer a flash, a body, sparks, lingering smoke and a light. Judge them with `look` asset `fx/x`, `frames`, `seconds`, `distance`. Library: `explosion fire`.
+Convincing effects layer a flash, a body, sparks, lingering smoke and a light. Judge them with `look` asset `fx/x`, `frames`, `seconds`, `distance`. See the `library` page for ready-made ones (fire, smoke, explosions, lightning, magic, weather, splashes...); most take `uniforms` such as colours.
 
 ## Ribbons
 `world.trail(entity, {width, endWidth, life, color, material, offset, normal})`: tracers, sword arcs, tyre marks (`normal = vec3(0,1,0)`). It ends by itself when the entity is destroyed.
@@ -65,4 +65,4 @@ world.post("scan", { stage = "final", uniforms = { amount = 0.2 }, code = [[ col
 world.postSet("scan", "amount", 0.05)
 world.post("scan", nil)
 ```
-Code edits `color`; it reads `uv px size texel time`, `scene(uv)`, `depth_at(uv)` in metres, `world_at(uv)`, `normal_at(uv)`, `project(worldPos)`. `stage = "light"` runs before tone mapping. `order` sorts several. Files in `post/` load by name.
+Code edits `color`; it reads `uv px size texel time`, `scene(uv)`, `depth_at(uv)` in metres, `world_at(uv)`, `normal_at(uv)`, `project(worldPos)`. `stage = "light"` runs before tone mapping. `order` sorts several. Files in `post/` load by name: `world.post("noir")`. The library has `ink sketch halftone noir vhs crt pixel night_vision thermal sonar underwater heat damage speed glitch`. Preview with `look` asset `post/ink`.

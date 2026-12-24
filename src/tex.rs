@@ -189,7 +189,7 @@ pub fn image(data: Vec<[u8; 4]>, w: u32, h: u32, srgb: bool, clamp: bool) -> Ima
                 let m = (a + b) * 0.5;
                 if share(&lvl, m) < want { a = m } else { b = m }
             }
-            let out: Vec<[u8; 4]> = lvl.iter().map(|p| [p[0], p[1], p[2], (p[3] as f32 * b).min(255.0) as u8]).collect();
+            let out: Vec<[u8; 4]> = lvl.iter().map(|p| [p[0], p[1], p[2], (p[3] as f32 * b).round().min(255.0) as u8]).collect();
             all.extend_from_slice(bytemuck::cast_slice(&out));
         } else {
             all.extend_from_slice(bytemuck::cast_slice(&lvl));
