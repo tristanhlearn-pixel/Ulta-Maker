@@ -78,4 +78,4 @@ end }
 `./ultra export mygame windows mac linux` makes one `.exe`, one Mac application and one Linux file that need nothing installed; the user can also press Export in the application. The picture `icon.png` in the game folder becomes the icon (one is taken from the first scene if it is missing), `title` and `version` in `game.luau` the name and version.
 
 ## Where to read next
-`library` everything ready to use · `world` entities, scripts, time, events · `models` · `materials` · `textures` · `animation` · `effects` particles, trails, screen effects · `terrain` big worlds · `environment` sky, light, image look · `physics` · `controls` input and cameras · `audio` · `ui` · `ai` navigation · `multiplayer` · `performance`
+`library` everything ready to use · `world` entities, scripts, time, events · `models` · `materials` · `textures` · `animation` · `effects` particles, trails, screen effects · `terrain` big worlds · `environment` sky, light, weather, image look · `physics` bodies, vehicles, water, ropes, cloth · `controls` input, cameras, cutscenes · `audio` · `ui` · `ai` navigation · `multiplayer` · `performance`

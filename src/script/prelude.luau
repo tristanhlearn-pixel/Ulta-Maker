@@ -1156,7 +1156,7 @@ function world.weather(what)
 	local first = sky == nil
 	if first then
 		local e = envNow
-		sky = { now = { rain = 0, snow = 0, cover = t.clouds == false and 0 or t.cover or 0.3, storm = 0, fog = 0, lightning = 0, wind = vec3(1.2, 0, 0.4) }, wet = 0, lie = 0, flash = 0, next = 0, base = { ambient = e.ambient or 0.8, fog = e.fog or 0 }, t = 0 }
+		sky = { now = { rain = 0, snow = 0, cover = t.clouds == false and 0 or t.cover or 0.3, storm = 0, fog = 0, lightning = 0, wind = vec3(1.2, 0, 0.4) }, wet = 0, lie = 0, flash = 0, next = 0, base = { exposure = e.exposure or 0, ambient = e.ambient or 0.8, fog = e.fog or 0 }, t = 0 }
 		if t.clouds ~= false then sky.clouds = true world.env({ clouds = 0 }) world.post("clouds") end
 		sky.painted = e.clouds
 	end
@@ -1217,7 +1217,8 @@ local function skyTick(dt)
 	local lit = if s.flash > 0.02 then s.flash * (0.55 + 0.45 * math.sin(s.t * 70)) else 0
 	s.flash *= math.exp(-dt * 6)
 	local shade = clamp((n.cover - 0.55) * 2, 0, 1)
-	local e = { wet = s.wet * (1 - s.lie), snow = s.lie, rain = n.rain, overcast = shade, storm = n.storm, flash = lit * 1.4, ambient = s.base.ambient * (1 - shade * 0.3 * n.storm), fog = s.base.fog + n.fog }
+	-- Eyes and cameras adapt to the gloom, or the land below would be black.
+	local e = { exposure = s.base.exposure + shade * (0.6 + 0.7 * n.storm), wet = s.wet * (1 - s.lie), snow = s.lie, rain = n.rain, overcast = shade, storm = n.storm, flash = lit * 1.4, ambient = s.base.ambient * (1 - shade * 0.3 * n.storm), fog = s.base.fog + n.fog }
 	local same = s.sent ~= nil
 	if same then for key, v in e do if math.abs(v - s.sent[key]) > 0.0015 * (if key == "fog" then 0.05 else 1) then same = false break end end end
 	if not same then

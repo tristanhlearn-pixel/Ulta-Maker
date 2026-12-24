@@ -552,7 +552,7 @@ fn weather(s: ptr<function, Surf>, c: Ctx) {
         let w = wet * sat(up * 0.7 + 0.65);
         // Only what soaks up water gets darker; metal and polish just shine.
         let soak = w * (1.0 - (*s).metal) * smoothstep(0.15, 0.6, (*s).rough);
-        (*s).albedo = mix((*s).albedo, (*s).albedo * (0.38 + 0.25 * (*s).albedo), soak * 0.85);
+        (*s).albedo = mix((*s).albedo, (*s).albedo * (0.45 + 0.25 * (*s).albedo), soak * 0.85);
         (*s).rough = mix((*s).rough, (*s).rough * 0.42 + 0.04, w);
         let low = noise2u(at * 0.31) * 0.62 + noise2u(at * 1.27 + 9.0) * 0.26 + (*s).height * 0.3;
         let pool = smoothstep(0.0, 0.07, wet * 0.72 - 0.12 - low + 0.12 * wet) * smoothstep(0.955, 0.99, up);

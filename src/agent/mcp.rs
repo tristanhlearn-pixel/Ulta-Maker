@@ -101,6 +101,8 @@ Work in this loop: write files with `files` (it builds them and shows you the re
 - `inspect` lists what is in the scene as text, which is cheaper than an image when you need positions or state.
 - `project` creates games, lists them, builds every asset to catch errors (`check`), and goes back to any earlier state (`history`, `restore`), so you can experiment boldly.
 
+Built in, so look it up instead of writing your own: live bounced light and reflections, weather with clouds, rain and snow (`world.weather`), streamed terrain with vegetation, water, vehicles, ropes, cloth, characters, navigation, cutscenes, animation state machines, particles, sound synthesis, interface, multiplayer (`world.net`), import of FBX, OBJ and glTF, and over a hundred materials and effects (`docs library`).
+
 When the user has the editor open (`./ultra edit <game>`), `live: true` on `exec`, `look` and `inspect` works on that window. `inspect` with `live: true` tells you what they have selected (\"this\", \"that one\") and any changes they made by hand, which you should write into the files.
 
 Units are metres, degrees and seconds; Y is up and -Z is forward.";

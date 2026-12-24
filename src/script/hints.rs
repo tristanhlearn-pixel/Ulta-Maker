@@ -101,15 +101,23 @@ pub fn explain(msg: &str) -> Option<String> {
         let (file, line) = place.rsplit_once(':')?;
         let line = SOURCES.with_borrow(|s| s.get(file)?.lines().nth(line.parse::<usize>().ok()?.checked_sub(1)?).map(String::from))?;
         if let Some(k) = msg.split_once("attempt to index nil with '").and_then(|r| r.1.split('\'').next()) {
-            let tail = format!(".{k}");
-            let at = line.find(&tail).or_else(|| line.find(&format!(":{k}")))?;
-            // The expression before it is what turned out to be nil.
-            let head = &line[..at];
-            let mut depth = 0;
-            let start = head.char_indices().rev().take_while(|(_, c)| { match c { ')' | ']' => depth += 1, '(' | '[' => depth -= 1, _ => {} } depth > 0 || (depth == 0 && (c.is_alphanumeric() || "_.:)]\"([".contains(*c))) }).last().map_or(at, |x| x.0);
-            let e = &head[start..];
-            if e.is_empty() { return None; }
-            Some(format!("`{e}` is nil here{}", if e.contains("find(") { ": nothing by that name exists (yet)" } else if e.contains("ray(") { ": the ray hit nothing" } else { "" }))
+            let mut found: Vec<String> = Vec::new();
+            for sep in [".", ":"] {
+                let tail = format!("{sep}{k}");
+                for (at, _) in line.match_indices(&tail) {
+                    if line[at + tail.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_') { continue; }
+                    // The expression before it is what may have turned out to be nil.
+                    let head = &line[..at];
+                    let mut depth = 0;
+                    let start = head.char_indices().rev().take_while(|(_, c)| { match c { ')' | ']' => depth += 1, '(' | '[' => depth -= 1, _ => {} } depth > 0 || (depth == 0 && (c.is_alphanumeric() || "_.:)]\"([".contains(*c))) }).last().map_or(at, |x| x.0);
+                    let e = head[start..].to_string();
+                    // These are always there.
+                    if !e.is_empty() && !["world", "world.camera", "self", "self.entity"].contains(&e.as_str()) && !found.contains(&e) { found.push(e); }
+                }
+            }
+            let why = |e: &str| if e.contains("find(") { " (nothing by that name exists yet)" } else if e.contains("ray(") { " (the ray hit nothing)" } else { "" };
+            if found.is_empty() { return None; }
+            Some(format!("{} is nil here", found.iter().map(|e| format!("`{e}`{}", why(e))).collect::<Vec<_>>().join(" or ")))
         } else {
             NAMES.with_borrow(|n| calls(&line).into_iter().find_map(|(owner, name)| {
                 let have = n.get(&owner)?;
