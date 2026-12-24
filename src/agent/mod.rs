@@ -756,7 +756,9 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 // The empty stage, to tell the effect from it.
                 let look_at = |d: f32| [View::At { pos: [d * 0.62, d * 0.42, -d * 0.75], look: [0.0, d * 0.14, 0.0] }];
                 let thumb = a.size.map_or(uvec2(500, 380), UVec2::from);
-                let empty = if a.thumb { render_views(e, &look_at(a.distance.unwrap_or(9.0)), None, thumb * 2, a.high, None)?.pop().map(|v| v.1) } else { None };
+                // Without a wished distance the picture closes in on where something happens.
+                let auto = a.thumb || a.distance.is_none();
+                let empty = if auto { render_views(e, &look_at(a.distance.unwrap_or(9.0)), None, thumb * 2, a.high, None)?.pop().map(|v| v.1) } else { None };
                 let w = e.world();
                 run(w, format!("(function() local e = world.spawn({{name='__fx'}}) __fx = world.fx({name:?}, {{uniforms={par}, pos=vec3(0, 0.3, 0)}}) end)()"))?;
                 w.resource_mut::<script::Running>().0 = true;
@@ -769,13 +771,28 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                     // Earlier moments are closer together, where most effects do their work.
                     let at = |i: u32| (i as f32 / n as f32).powf(1.5) * total;
                     for _ in 0..(((at(i + 1) - at(i)) as f64 / TICK).round() as u32).max(1) { e.frame(TICK); }
-                    let mut s = render_views(e, &v, None, if a.thumb { thumb * 2 } else { thumb }, a.high, None)?;
+                    let mut s = render_views(e, &v, None, if auto { thumb * 2 } else { thumb }, a.high, None)?;
                     s[0].0 = format!("{:.2}s", at(i + 1));
                     out.extend(s);
                 }
                 script::exec(e.world(), "__fx:destroy() __fx = nil", Duration::from_secs(5))?;
-                // The moment with the most going on says most about an effect.
-                match empty { Some(e) => out.into_iter().max_by_key(|(_, i)| differs(i, &e).0).map(|(l, i)| { let b = differs(&i, &e).1; (l, zoom(&i, b, thumb)) }).into_iter().collect(), None => out }
+                match empty {
+                    // The moment with the most going on says most about an effect.
+                    Some(e) if a.thumb => out.into_iter().max_by_key(|(_, i)| differs([i], &e).0).map(|(l, i)| { let b = differs([&i], &e).1; (l, zoom(&i, b, thumb).0) }).into_iter().collect(),
+                    Some(e) => {
+                        let (sum, b) = differs(out.iter().map(|x| &x.1), &e);
+                        if sum == 0 { r.line("Nothing visible happens in this time. Check rate or burst, life, size and color"); }
+                        // An effect that is over needs no pictures of an empty floor.
+                        let full = out.len();
+                        while out.len() > 2 && differs([&out[out.len() - 1].1], &e).0 * 200 < sum { out.pop(); }
+                        if out.len() < full && sum > 0 { r.line(format!("over after {}", out[out.len() - 1].0)); }
+                        let mut part = 1.0;
+                        let out = out.into_iter().map(|(l, i)| { let (z, p) = zoom(&i, b, thumb); part = p; (l, z) }).collect();
+                        r.line(format!("each picture shows about {:.1} m from top to bottom, seen from {d} m away; set `distance` for a fixed view", 2.0 * d * 30f32.to_radians().tan() * part));
+                        out
+                    }
+                    None => out,
+                }
             }
             "post" => {
                 // A small scene with depth, colour, light and shadow for the filter to work on.
@@ -825,22 +842,32 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     out
 }
 
-/// How much of a picture changed against the empty stage, and where: x, y, width, height.
-fn differs(i: &RgbaImage, empty: &RgbaImage) -> (u64, [u32; 4]) {
-    let (mut sum, mut lo, mut hi) = (0u64, uvec2(u32::MAX, u32::MAX), UVec2::ZERO);
-    for (x, y, p) in i.enumerate_pixels() {
-        let q = empty.get_pixel(x.min(empty.width() - 1), y.min(empty.height() - 1));
-        let d = (0..3).map(|k| p[k].abs_diff(q[k]) as u64).sum::<u64>();
-        if d < 40 { continue; }
-        sum += d;
-        lo = lo.min(uvec2(x, y));
-        hi = hi.max(uvec2(x, y));
+/// How much pictures of an effect differ from the empty stage, and where: x, y, width, height. The few
+/// stray sparks and the faint glow on the floor count little.
+fn differs<'a>(list: impl IntoIterator<Item = &'a RgbaImage>, empty: &RgbaImage) -> (u64, [u32; 4]) {
+    let (w, h) = empty.dimensions();
+    let (mut sum, mut xs, mut ys) = (0u64, vec![0u64; w as usize], vec![0u64; h as usize]);
+    for i in list {
+        for (p, (x, y, q)) in i.pixels().zip(empty.enumerate_pixels()) {
+            let d = (0..3).map(|k| p[k].abs_diff(q[k]) as u64).sum::<u64>();
+            if d < 40 { continue; }
+            sum += d;
+            xs[x as usize] += d * d;
+            ys[y as usize] += d * d;
+        }
     }
-    if sum == 0 { (0, [0, 0, i.width(), i.height()]) } else { (sum, [lo.x, lo.y, hi.x - lo.x + 1, hi.y - lo.y + 1]) }
+    if sum == 0 { return (0, [0, 0, w, h]); }
+    let range = |v: &[u64]| {
+        let all: u64 = v.iter().sum();
+        let at = |share: f64| { let mut s = 0; v.iter().position(|x| { s += x; s as f64 >= all as f64 * share }).unwrap_or(v.len() - 1) as u32 };
+        (at(0.02), at(0.98))
+    };
+    let ((x0, x1), (y0, y1)) = (range(&xs), range(&ys));
+    (sum, [x0, y0, x1 - x0 + 1, y1 - y0 + 1])
 }
 
-/// Cuts out a region with some air around it, in the shape of the wanted picture.
-fn zoom(i: &RgbaImage, b: [u32; 4], size: UVec2) -> RgbaImage {
+/// Cuts out a region with some air around it, in the shape of the wanted picture. Also tells what part of the height is left.
+fn zoom(i: &RgbaImage, b: [u32; 4], size: UVec2) -> (RgbaImage, f32) {
     let shape = size.x as f32 / size.y as f32;
     let (cx, cy) = (b[0] as f32 + b[2] as f32 * 0.5, b[1] as f32 + b[3] as f32 * 0.5);
     let h = (b[3] as f32 * 1.35).max(b[2] as f32 * 1.35 / shape).clamp(i.height() as f32 * 0.3, i.height() as f32);
@@ -848,7 +875,7 @@ fn zoom(i: &RgbaImage, b: [u32; 4], size: UVec2) -> RgbaImage {
     let x = (cx - w * 0.5).clamp(0.0, i.width() as f32 - w);
     let y = (cy - h * 0.5).clamp(0.0, i.height() as f32 - h);
     let cut = image::imageops::crop_imm(i, x as u32, y as u32, w as u32, h as u32).to_image();
-    image::imageops::resize(&cut, size.x, size.y, image::imageops::FilterType::Triangle)
+    (image::imageops::resize(&cut, size.x, size.y, image::imageops::FilterType::Triangle), h / i.height() as f32)
 }
 
 fn vec3s(v: Vec3) -> String {

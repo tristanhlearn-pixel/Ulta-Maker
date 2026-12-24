@@ -42,7 +42,7 @@ local o = world.fx("orbit_doc", { pos = vec3(2, 0, 0) })
 o:stop()
 world.fx("explosion", { pos = vec3(0, 0, -20), scale = 1.5 })
 ```
-Convincing effects layer a flash, a body, sparks, lingering smoke and a light. Judge them with `look` asset `fx/x`, `frames`, `seconds`, `distance`. See the `library` page for ready-made ones (fire, smoke, explosions, lightning, magic, weather, splashes...); most take `uniforms` such as colours.
+Convincing effects layer a flash, a body, sparks, lingering smoke and a light. Judge them with `look` asset `fx/x`: a strip of `frames` over `seconds` that closes in on the effect by itself and says how large the view is (`distance` fixes it, to compare sizes). See the `library` page for ready-made ones (fire, smoke, explosions, lightning, magic, weather, splashes...); most take `uniforms` such as colours.
 
 ## Ribbons
 `world.trail(entity, {width, endWidth, life, color, material, offset, normal})`: tracers, sword arcs, tyre marks (`normal = vec3(0,1,0)`). It ends by itself when the entity is destroyed.
