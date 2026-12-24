@@ -81,6 +81,13 @@ pub fn run_bundle(b: crate::home::Bundle) {
     let hook = log.clone();
     let old = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| { note(&hook, &i.to_string()); old(i); }));
+    // Checks an export on a machine without a screen: draws the first second of the game to a file.
+    if let Some(f) = std::env::var_os("ULTRA_SHOT") {
+        let r = crate::agent::Session::new(&b.root).run("exec", serde_json::json!({"game": b.game, "code": "return world.scene()", "run": 1.0, "shot": true}));
+        println!("{}", r.text);
+        let ok = !r.error && !r.text.contains("ERROR") && r.images.first().is_some_and(|i| std::fs::write(f, i).is_ok());
+        std::process::exit(!ok as i32);
+    }
     start(&b.root, b.game, None, Some((b.saves, log)));
 }
 

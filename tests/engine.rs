@@ -213,16 +213,36 @@ fn every_template_plays() {
 }
 
 #[test]
-fn exports_are_complete_and_never_overwrite() {
-    let d = project(&[("game.luau".into(), "return { start = 'main' }".into()), ("scenes/main.luau".into(), "return function(world) end".into())]);
-    let run = |out: &Path| Command::new(env!("CARGO_BIN_EXE_ultra")).args(["export", "doc"]).arg(out).arg("--root").arg(d.path()).output().unwrap();
+fn exports_are_one_file_that_runs_alone() {
+    let scene = "return function(world) world.spawn({ name = 'cube', model = geo.box(1, 1, 1) }) world.camera.pos = vec3(2, 2, 3) world.camera:lookAt(vec3(0, 0, 0)) end";
+    let d = project(&[("game.luau".into(), "return { title = 'My Game!', start = 'main' }".into()), ("scenes/main.luau".into(), scene.into())]);
+    // Stands in for the Mac program, which this computer cannot run anyway.
+    let p = d.path().join(".ultra/players/mac");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(p.join("ultra"), "mac program").unwrap();
     let out = d.path().join("out");
-    assert!(run(&out).status.success());
-    for f in ["data/autoplay", "data/games/doc/game.luau", "data/library/models/human.luau"] { assert!(out.join(f).is_file(), "{f}"); }
-    assert!(run(&out).status.success(), "exporting again replaces the earlier export");
-    let other = d.path().join("mine");
-    std::fs::create_dir_all(&other).unwrap();
-    std::fs::write(other.join("thesis.txt"), "keep").unwrap();
-    assert!(!run(&other).status.success());
-    assert_eq!(std::fs::read_to_string(other.join("thesis.txt")).unwrap(), "keep");
+    let run = |t: &str| Command::new(env!("CARGO_BIN_EXE_ultra")).args(["export", "doc", t]).arg(&out).arg("--root").arg(d.path()).output().unwrap();
+    let here = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "mac" } else { "linux" };
+    let r = run(here);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+
+    if here == "linux" {
+        // Somewhere else entirely, with nothing but the file.
+        let away = tempfile::tempdir().unwrap();
+        let exe = away.path().join("game");
+        std::fs::copy(out.join("my-game-linux"), &exe).unwrap();
+        for _ in 0..2 {
+            let r = Command::new(&exe).env("ULTRA_DATA", away.path().join("data")).env("ULTRA_SHOT", away.path().join("shot.jpg")).current_dir(away.path()).output().unwrap();
+            assert!(r.status.success(), "{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+            assert!(std::fs::metadata(away.path().join("shot.jpg")).unwrap().len() > 2000);
+        }
+        let r = run("mac");
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let zip = std::fs::read(out.join("My Game (Mac).zip")).unwrap();
+        for n in ["My Game.app/Contents/Info.plist", "My Game.app/Contents/MacOS/doc", "My Game.app/Contents/Resources/game.pack", "My Game.app/Contents/Resources/icon.icns"] { assert!(zip.windows(n.len()).any(|w| w == n.as_bytes()), "{n}"); }
+        // Somebody's own file is never replaced.
+        std::fs::write(out.join("my-game-linux"), "thesis").unwrap();
+        assert!(!run("linux").status.success());
+        assert_eq!(std::fs::read_to_string(out.join("my-game-linux")).unwrap(), "thesis");
+    }
 }

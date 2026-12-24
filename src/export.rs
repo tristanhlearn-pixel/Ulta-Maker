@@ -74,6 +74,12 @@ impl Drop for Temp {
     }
 }
 
+/// Whether a file may be replaced: it is not there, or an earlier export of ours.
+fn ours(f: &Path) -> Result<(), String> {
+    let old = !f.exists() || pack::attached(f).is_ok_and(|p| p.is_some()) || f.extension().is_some_and(|e| e == "zip") && fs::read(f).is_ok_and(|b| b.windows(9).any(|w| w == b"game.pack"));
+    if old { Ok(()) } else { Err(format!("{} already exists and is not an export of a game, so it was left alone. Move it or choose another folder", f.display())) }
+}
+
 /// Makes the exports and returns the files. `say` hears about progress.
 pub fn run(root: &Path, game: &str, targets: &[Target], out: Option<PathBuf>, say: &mut dyn FnMut(&str)) -> Result<Vec<PathBuf>, String> {
     let src = root.join("games").join(game);
@@ -99,15 +105,18 @@ pub fn run(root: &Path, game: &str, targets: &[Target], out: Option<PathBuf>, sa
     let scenes = crate::agent::scenes(st, game);
     let mut problems = Vec::new();
     let mut info = Info { title: game.into(), version: [1, 0, 0] };
+    let mut start = String::from("main");
     for (i, s) in scenes.iter().enumerate() {
         say(&format!("Building scene {} of {}: {s}", i + 1, scenes.len()));
         let r = c.call("exec", json!({"game": game, "scene": s, "code": "return 0", "run": 0.2}));
         let t = r["text"].as_str().unwrap_or_default();
         if r["error"] == true || t.contains("ERROR") { problems.push(format!("scene {s}: {t}")); }
     }
-    let r = c.call("exec", json!({"game": game, "code": "local g = __engine.load(\"\", \"game\") return (g.title or \"\") .. \"\\n\" .. tostring(g.version or \"\")"}));
-    if r["error"] != true && let Some(t) = r["text"].as_str().and_then(|t| serde_json::from_str::<String>(t).ok()) {
-        let (a, b) = t.split_once('\n').unwrap_or((&t, ""));
+    let r = c.call("exec", json!({"game": game, "code": "local g = __engine.load(\"\", \"game\") return (g.title or \"\") .. \"\\n\" .. tostring(g.version or \"\") .. \"\\n\" .. (g.start or \"main\")"}));
+    if r["error"] != true && let Some(t) = r["text"].as_str().and_then(|t| t.trim().strip_prefix('"')?.strip_suffix('"')) {
+        let mut l = t.split('\n');
+        let (a, b) = (l.next().unwrap_or(""), l.next().unwrap_or(""));
+        start = l.next().unwrap_or("main").into();
         if !a.trim().is_empty() { info.title = a.trim().into(); }
         for (i, n) in b.split('.').take(3).enumerate() { info.version[i] = n.trim().parse().unwrap_or(0); }
         if b.trim().is_empty() { info.version = [1, 0, 0]; }
@@ -117,7 +126,7 @@ pub fn run(root: &Path, game: &str, targets: &[Target], out: Option<PathBuf>, sa
     let own = src.join("icon.png");
     if !own.is_file() {
         say("Taking a picture for the icon");
-        let r = c.call("look", json!({"game": game, "size": [512, 512]}));
+        let r = c.call("look", json!({"game": game, "scene": start, "fresh": true, "size": [512, 512]}));
         use base64::Engine as _;
         let pic = r["images"][0].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()).and_then(|b| image::load_from_memory(&b).ok()).unwrap_or_else(|| image::load_from_memory(include_bytes!("icon.png")).expect("built-in icon"));
         rounded(pic.to_rgba8()).save(&own).map_err(|e| format!("could not write icon.png: {e}"))?;
@@ -153,6 +162,7 @@ pub fn run(root: &Path, game: &str, targets: &[Target], out: Option<PathBuf>, sa
         match t {
             Target::Windows => {
                 let f = dir.join(format!("{safe}.exe"));
+                ours(&f)?;
                 let mut b = windows(&exe, &icon, &info)?;
                 pack::attach(&mut b, &data).map_err(io)?;
                 fs::write(&f, b).map_err(io)?;
@@ -160,13 +170,14 @@ pub fn run(root: &Path, game: &str, targets: &[Target], out: Option<PathBuf>, sa
             }
             Target::Linux => {
                 let f = dir.join(safe.replace(' ', "-").to_lowercase() + "-linux");
+                ours(&f)?;
                 let mut b = exe;
                 pack::attach(&mut b, &data).map_err(io)?;
                 fs::write(&f, b).map_err(io)?;
                 runnable(&f).map_err(io)?;
                 made.push(f);
             }
-            Target::Mac => made.push(mac(&dir, &safe, game, &info, &exe, &data, &icon).map_err(io)?),
+            Target::Mac => { ours(&dir.join(format!("{safe} (Mac).zip")))?; made.push(mac(&dir, &safe, game, &info, &exe, &data, &icon).map_err(io)?) }
         }
     }
     Ok(made)
