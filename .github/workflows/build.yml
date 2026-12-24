@@ -73,12 +73,13 @@ jobs:
           mkdir work && cd work
           # In an empty folder it has to bring everything itself.
           "$U" --root "$PWD" list
-          "$U" --root "$PWD" look sandbox '{"size":[960,540]}' | tee look.txt
+          "$U" --root "$PWD" look sandbox '{"scene":"main","size":[960,540]}' | tee look.txt
           "$U" --root "$PWD" look sandbox '{"asset":"fx/explosion"}' >> look.txt && mv .ultra/shots/look-0.jpg effect.jpg
-          "$U" --root "$PWD" look sandbox '{"size":[960,540],"mode":"lit"}' >> look.txt
+          "$U" --root "$PWD" look sandbox '{"scene":"gallery","size":[960,540]}' >> look.txt && mv .ultra/shots/look-0.jpg gallery.jpg
+          "$U" --root "$PWD" look sandbox '{"scene":"main","size":[960,540]}' >> look.txt
           ! grep -E "ERROR" look.txt
           # Pictures go into the log as text as well, for reviewers who can only read that.
-          for f in .ultra/shots/look-0.jpg effect.jpg; do echo "PICTURE $f"; base64 < $f | tr -d '\n\r' | fold -w 3000; echo; echo "END"; done
+          for f in .ultra/shots/look-0.jpg effect.jpg gallery.jpg; do echo "PICTURE $f"; base64 < $f | tr -d '\n\r' | fold -w 3000; echo; echo "END"; done
       - if: always()
         uses: actions/upload-artifact@v4
         with:
