@@ -232,9 +232,9 @@ pub fn load_raw(path: &std::path::Path) -> Result<RawImage, String> {
 
 /// Draws text into a mask readable by texture code, for signs, stencils and labels.
 /// Lines are centred; `size` is the letter height as a fraction of the image height.
-pub fn text(s: &str, w: u32, h: u32, size: f32, align: f32) -> RawImage {
+pub fn text(s: &str, w: u32, h: u32, size: f32, align: f32, font: &[u8]) -> RawImage {
     use ab_glyph::{Font, FontRef, ScaleFont, point};
-    let font = FontRef::try_from_slice(bevy::text::DEFAULT_FONT_DATA).expect("built-in font");
+    let font = FontRef::try_from_slice(font).expect("checked when loaded");
     let sf = font.as_scaled(size * h as f32);
     let lines: Vec<&str> = s.split('\n').collect();
     let mut px = vec![[0f32, 0.0, 0.0, 1.0]; (w * h) as usize];

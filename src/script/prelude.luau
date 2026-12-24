@@ -235,7 +235,7 @@ function world._addScript(e, name, params)
 end
 
 ---------------------------------------------------------------- spawning
-local spawnKeys = set("name", "tags", "model", "params", "material", "pos", "rot", "scale", "parent", "body", "light", "script", "scripts", "children", "play", "shadows", "cull", "visible", "data", "fx", "sound", "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim", "prefab", "movable")
+local spawnKeys = set("name", "tags", "model", "params", "material", "pos", "rot", "scale", "parent", "body", "light", "script", "scripts", "children", "play", "shadows", "cull", "visible", "data", "fx", "sound", "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim", "prefab", "movable", "set")
 
 -- world.spawn("tree", {pos=...}) uses a prefab or model by that name; world.spawn({...}) describes one inline.
 -- Hand edits from the editor live beside a scene in scenes/<name>.edits.luau:
@@ -294,6 +294,7 @@ function world.spawn(what, opts)
 		for k, v in def.data or {} do e[k] = v end
 		for _, k in { "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim" } do if def[k] then e[k] = def[k] end end
 		if def.model then E.setModel(e.id, def.model, def.params, def.material, def.shadows, def.cull) end
+		if def.set then e:set(def.set) end
 		if def.body then e:body(def.body) end
 		if def.movable then E.movable(e.id) end
 		if def.light then e:light(def.light) end
@@ -454,10 +455,12 @@ input.sensitivity = 0.12
 function input.look()
 	local d = E.mouse()
 	local _, r = E.sticks()
-	return vec3(-d.x * input.sensitivity - r.x * 160 * world.dt, -d.y * input.sensitivity + r.y * 120 * world.dt, 0)
+	local k = world.settings.sensitivity
+	return vec3((-d.x * input.sensitivity - r.x * 160 * world.dt) * k, (-d.y * input.sensitivity + r.y * 120 * world.dt) * k, 0)
 end
 function input.wheel() return select(2, E.mouse()) end
-function input.grab(on) E.grabMouse(on ~= false) end
+input._grabbed = false
+function input.grab(on) input._grabbed = on ~= false E.grabMouse(input._grabbed) end
 -- Ray from the camera through the cursor: origin, direction.
 function input.cursorRay() return E.cursorRay() end
 -- Where the cursor points on a horizontal plane.
@@ -609,7 +612,8 @@ function world.sound(what, o)
 	if o.vary then pitch *= 1 + (noise.perlin(vec3(now * 91.7, frame * 0.37, 1)) * o.vary) end
 	return setmetatable({ id = E.sound(what, o.pos, o.parent and o.parent.id, o.volume or 1, pitch, o.loop, o.fade or 0) }, Sound)
 end
-function world.volume(v) E.masterVolume(v) end
+local gameVolume = 1
+function world.volume(v) gameVolume = v E.masterVolume(v * world.settings.volume) end
 
 ---------------------------------------------------------------- interface
 world.ui = {}
@@ -841,16 +845,127 @@ end
 
 E.setStart(function(scene)
 	local g = E.load("", "game")
-	check("game.luau", g, set("title", "start", "input", "description", "window", "init", "version"))
+	check("game.luau", g, set("title", "start", "input", "description", "window", "init", "version", "menu", "controls"))
+	world._menuStart(g)
 	for k, v in g.input or {} do input.actions[k] = v end
 	if g.init then g.init(world) end
 	world.load(scene or g.start or "main")
 end)
 
+---------------------------------------------------------------- pause menu
+-- Every game has one: Escape or Start opens it. `menu = false` in game.luau leaves it out,
+-- `menu = { accent = "#48c0ff" }` colours it, `controls = { { "W A S D", "Move" }, ... }` fills its controls page.
+world.settings = { volume = 0.8, sensitivity = 1, quality = 3, fullscreen = false, vsync = true }
+local menu = { open = false, page = "main", at = 1, on = false }
+local qualities = { "Low", "Medium", "High", "Ultra" }
+local function applySettings()
+	local s = world.settings
+	E.masterVolume(gameVolume * s.volume)
+	E.quality(s.quality)
+	E.window(s.fullscreen, s.vsync)
+end
+local drawMenu
+local function closeMenu()
+	menu.open = false
+	world.ui.set("__menu", nil)
+	E.menu(false)
+	if input._grabbed then E.grabMouse(true) end
+end
+local function openMenu()
+	menu.open, menu.page, menu.at = true, "main", 1
+	E.menu(true)
+	E.grabMouse(false)
+	drawMenu()
+end
+local function saveSettings() E.save("_settings", world.settings) applySettings() end
+local function slider(id, text, min, max, step, show)
+	return { id = id, text = text, value = function() return show(world.settings[id]) end, part = function() return (world.settings[id] - min) / (max - min) end, turn = function(d) world.settings[id] = math.clamp(math.round((world.settings[id] + d * step) / step) * step, min, max) saveSettings() end }
+end
+local function toggle(id, text) return { id = id, text = text, value = function() return if world.settings[id] then "On" else "Off" end, turn = function() world.settings[id] = not world.settings[id] saveSettings() end } end
+local function percent(v) return `{math.round(v * 100)}%` end
+local function page(name) return function() menu.page, menu.at = name, 1 drawMenu() end end
+local function menuRows()
+	if menu.page == "settings" then
+		local r = { slider("volume", "Volume", 0, 1, 0.05, percent), slider("sensitivity", "Look speed", 0.2, 3, 0.1, percent), slider("quality", "Graphics", 1, 4, 1, function(v) return qualities[v] end) }
+		if E.host() == "window" then table.insert(r, toggle("fullscreen", "Full screen")) table.insert(r, toggle("vsync", "Vertical sync")) end
+		table.insert(r, { id = "back", text = "Back", go = page("main") })
+		return r
+	elseif menu.page == "controls" then
+		return { { id = "back", text = "Back", go = page("main") } }
+	end
+	local r = { { id = "resume", text = "Resume", go = closeMenu } }
+	table.insert(r, { id = "restart", text = "Restart", go = function() closeMenu() world.load(world._scene) end })
+	if menu.controls then table.insert(r, { id = "controls", text = "Controls", go = page("controls") }) end
+	table.insert(r, { id = "settings", text = "Settings", go = page("settings") })
+	table.insert(r, { id = "quit", text = if E.host() == "editor" then "Back to the editor" else "Quit", go = E.quit })
+	return r
+end
+function drawMenu()
+	local list = {}
+	table.insert(list, { text = if menu.page == "main" then menu.title elseif menu.page == "settings" then "SETTINGS" else "CONTROLS", size = 62, font = "title", color = "#ffffff" })
+	table.insert(list, { width = 56, height = 4, bg = menu.accent, radius = 2, margin = 4 })
+	if menu.page == "controls" then
+		local rows = {}
+		for _, c in menu.controls do
+			table.insert(rows, { dir = "row", width = 420, justify = "between", padding = 5, children = { { text = c[2], size = 18, color = "#aab0bb" }, { text = c[1], size = 18, font = "bold", color = "#ffffff" } } })
+		end
+		table.insert(list, { dir = "column", gap = 2, children = rows })
+	end
+	for i, r in menuRows() do
+		local on = i == menu.at
+		local kids = { { text = r.text, size = 22, color = if on then "#ffffff" else "#c4c8d0" } }
+		if r.turn then
+			local right = {}
+			if r.part then
+				table.insert(right, { id = r.id .. "-", button = true, width = 30, height = 30, radius = 6, align = "center", justify = "center", bg = "#ffffff14", hover = "#ffffff33", children = { { text = "-", size = 20 } } })
+				table.insert(right, { width = 90, height = 5, radius = 3, bg = "#ffffff22", value = r.part(), fill = menu.accent })
+				table.insert(right, { id = r.id .. "+", button = true, width = 30, height = 30, radius = 6, align = "center", justify = "center", bg = "#ffffff14", hover = "#ffffff33", children = { { text = "+", size = 20 } } })
+			end
+			table.insert(right, { width = 78, align = "end", dir = "column", children = { { text = r.value(), size = 19, color = "#ffffff" } } })
+			table.insert(kids, { dir = "row", align = "center", gap = 9, children = right })
+		end
+		table.insert(list, { id = r.id, button = true, dir = "row", align = "center", justify = "between", width = 440, height = 50, padding = 14, radius = 8, border = 1, borderColor = if on then menu.accent else "#00000000", bg = if on then "#ffffff18" else "#ffffff08", hover = "#ffffff26", children = kids })
+	end
+	world.ui.set("__menu", { left = 0, top = 0, width = "100%", height = "100%", bg = "#06080cd8", children = { { left = "8%", top = 0, height = "100%", dir = "column", justify = "center", gap = 9, children = list } } })
+end
+-- Runs instead of the game while the menu is open.
+local function menuTick()
+	if not menu.open then return end
+	local rows = menuRows()
+	local now = rows[menu.at]
+	local function step(d) menu.at = (menu.at - 1 + d) % #rows + 1 drawMenu() end
+	for _, c in E.uiClicks() do
+		if c[1] ~= "__menu" then continue end
+		for i, r in rows do
+			if c[2] == r.id then menu.at = i if r.go then r.go() elseif r.turn and not r.part then r.turn(1) drawMenu() else drawMenu() end return end
+			if c[2] == r.id .. "-" or c[2] == r.id .. "+" then menu.at = i r.turn(if string.sub(c[2], -1) == "+" then 1 else -1) drawMenu() return end
+		end
+	end
+	if any("pause", 1) or E.key("PadB", 1) then if menu.page == "main" then closeMenu() else page("main")() end return end
+	if E.key("Up", 1) or E.key("W", 1) or E.key("PadUp", 1) then step(-1) elseif E.key("Down", 1) or E.key("S", 1) or E.key("PadDown", 1) then step(1) end
+	local d = (if E.key("Right", 1) or E.key("D", 1) or E.key("PadRight", 1) then 1 else 0) - (if E.key("Left", 1) or E.key("A", 1) or E.key("PadLeft", 1) then 1 else 0)
+	if d ~= 0 and now.turn then now.turn(d) drawMenu() end
+	if E.key("Enter", 1) or E.key("Space", 1) or E.key("PadA", 1) then if now.go then now.go() elseif now.turn and not now.part then now.turn(1) drawMenu() end end
+end
+function world._menuStart(g)
+	menu.on = g.menu ~= false
+	menu.title = string.upper(g.title or "Paused")
+	menu.accent = if type(g.menu) == "table" and g.menu.accent then g.menu.accent else "#ff8a3d"
+	menu.controls = g.controls
+	-- Tests always run with the same settings.
+	if E.host() ~= "test" then
+		for k, v in E.loadSave("_settings") or {} do if type(world.settings[k]) == type(v) then world.settings[k] = v end end
+	end
+	applySettings()
+end
+-- Opens the pause menu from code, for games with a button for it.
+function world.pause() if menu.on then openMenu() end end
+
 ---------------------------------------------------------------- frame hooks
 local function sweep(list) for i = #list, 1, -1 do if list[i].dead or list[i]._dead then table.remove(list, i) end end end
 
 local function tick(dt)
+	if menu.on and not menu.open and (any("pause", 1) or (input._grabbed and not E.focused())) then openMenu() return end
 	now += dt
 	frame += 1
 	world.dt, world.time, world.frame = dt, now, frame
@@ -947,4 +1062,4 @@ _G.world = world
 _G.input = input
 local function hook(f) return function(...) inFrame = true local ok, e = pcall(f, ...) inFrame = false if not ok then error(e, 0) end end end
 local function pending() local n = nextScene nextScene = nil if n then world.load(n) end end
-return { tick = hook(tick), fixed = hook(fixed), contact = hook(contact), anim = hook(anim), pending = pending }
+return { tick = hook(tick), fixed = hook(fixed), contact = hook(contact), anim = hook(anim), menu = hook(menuTick), pending = pending }

@@ -128,7 +128,8 @@ pub fn build_texture(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Te
                 ident(&k, what)?;
                 let to = Opts::new(Some(v), format!("{what} text `{k}`"));
                 let res = to.get::<V2>("res")?.map_or(vec2(1024.0, 256.0), |v| v.0).clamp(Vec2::splat(16.0), Vec2::splat(4096.0)).as_uvec2();
-                inputs.push((k, tex::text(&to.text("text")?, res.x, res.y, to.f("size", 0.6)?, to.f("align", 0.5)?)));
+                let face = crate::ui::font_file(world, &to.s("font")?.unwrap_or("title".into()))?;
+                inputs.push((k, tex::text(&to.text("text")?, res.x, res.y, to.f("size", 0.6)?, to.f("align", 0.5)?, &face)));
                 to.finish()?;
             }
         }
@@ -186,6 +187,7 @@ pub fn texture(world: &mut World, id: &str) -> LuaResult<TexSet> {
 // ---------------------------------------------------------------- materials
 
 pub fn material_spec(world: &mut World, what: &str, t: LuaTable) -> LuaResult<MatSpec> {
+    let t = super::with_base(world, "materials", what, t)?;
     let o = Opts::new(Some(t), what);
     let d = MatSpec::default();
     let maps = match o.get::<LuaValue>("texture")? {

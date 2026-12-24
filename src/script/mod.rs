@@ -64,8 +64,13 @@ pub struct Vm {
     fixed: LuaFunction,
     contact: LuaFunction,
     anim: LuaFunction,
+    menu: LuaFunction,
     pending: LuaFunction,
 }
+
+/// The pause menu is open: the game stands still and only the menu listens.
+#[derive(Resource, Default)]
+pub struct MenuOpen(pub bool);
 
 #[derive(Resource, Clone)]
 pub struct Game {
@@ -82,7 +87,7 @@ pub struct Owned;
 pub struct Running(pub bool);
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<assets::Assets_>().init_resource::<crate::anim::Clips>().insert_resource(Running(true));
+    app.init_resource::<assets::Assets_>().init_resource::<crate::anim::Clips>().insert_resource(Running(true)).init_resource::<MenuOpen>();
     app.add_systems(Update, tick).add_systems(FixedUpdate, fixed);
     app.add_systems(PostUpdate, crate::anim::animate.before(bevy::transform::TransformSystems::Propagate));
     world_api::plugin(app);
@@ -171,6 +176,10 @@ pub fn load_value(world: &mut World, kind: &str, id: &str) -> LuaResult<LuaValue
     if v.is_nil() {
         return err(format!("{key}.luau must end with `return {{ ... }}`"));
     }
+    let v = match v {
+        LuaValue::Table(t) if matches!(kind, "materials" | "fx" | "post" | "textures" | "sounds" | "prefabs") => LuaValue::Table(with_base(world, kind, id, t)?),
+        v => v,
+    };
     cache.set(key.as_str(), v.clone())?;
     Ok(v)
 }
@@ -180,6 +189,34 @@ pub fn load_def(world: &mut World, kind: &str, id: &str) -> LuaResult<LuaTable> 
         LuaValue::Table(t) => Ok(t),
         v => err(format!("{kind}/{id}.luau must return a table, but returned {}", describe(&v))),
     }
+}
+
+/// `{ base = "lava", uniforms = { speed = 2 } }` is the definition `lava` with some values changed.
+pub fn with_base(world: &mut World, kind: &str, id: &str, t: LuaTable) -> LuaResult<LuaTable> {
+    thread_local! { static DEPTH: Cell<usize> = const { Cell::new(0) } }
+    let base = match t.raw_get::<LuaValue>("base")? { LuaValue::String(b) => b.to_string_lossy(), LuaValue::Nil => return Ok(t), v => return err(format!("{kind}/{id}: base must be the name of another one, got {}", describe(&v))) };
+    if DEPTH.get() > 8 { return err(format!("{kind}/{id}: its base leads back to itself")); }
+    let have = list(world, kind);
+    if !have.contains(&base) { return err(opts::unknown(&format!("{kind}/{id} base"), &base, have.iter().map(|s| s.as_str()))); }
+    DEPTH.set(DEPTH.get() + 1);
+    let b = load_value(world, kind, &base);
+    DEPTH.set(DEPTH.get() - 1);
+    let LuaValue::Table(b) = b? else { return err(format!("{kind}/{base} is not a table, so it cannot be a base")) };
+    let lua = world.non_send::<Vm>().lua.clone();
+    // Copies, because definitions are shared.
+    let copy = |t: &LuaTable| -> LuaResult<LuaTable> { let n = lua.create_table()?; for p in t.pairs::<LuaValue, LuaValue>() { let (k, v) = p?; n.raw_set(k, v)?; } Ok(n) };
+    let out = copy(&b)?;
+    for p in t.pairs::<LuaValue, LuaValue>() {
+        let (k, v) = p?;
+        let name = k.as_string().map(|s| s.to_string_lossy()).unwrap_or_default();
+        if name == "base" { continue; }
+        if matches!(name.as_str(), "uniforms" | "params") && let (LuaValue::Table(new), LuaValue::Table(old)) = (&v, out.raw_get::<LuaValue>(k.clone())?) {
+            let m = copy(&old)?;
+            for p in new.pairs::<LuaValue, LuaValue>() { let (k, v) = p?; m.raw_set(k, v)?; }
+            out.raw_set(k, m)?;
+        } else { out.raw_set(k, v)?; }
+    }
+    Ok(out)
 }
 
 fn new_vm(world: &mut World) -> LuaResult<Vm> {
@@ -216,7 +253,7 @@ fn new_vm(world: &mut World) -> LuaResult<Vm> {
     geo_api::register(&lua)?;
     world_api::register(&lua)?;
     let hooks: LuaTable = enter(world, || lua.load(include_str!("prelude.luau")).set_name("=prelude.luau").eval())?;
-    Ok(Vm { tick: hooks.get("tick")?, fixed: hooks.get("fixed")?, contact: hooks.get("contact")?, anim: hooks.get("anim")?, pending: hooks.get("pending")?, lua })
+    Ok(Vm { tick: hooks.get("tick")?, fixed: hooks.get("fixed")?, contact: hooks.get("contact")?, anim: hooks.get("anim")?, menu: hooks.get("menu")?, pending: hooks.get("pending")?, lua })
 }
 
 /// Readable form of any value, for print and tool results.
@@ -280,6 +317,7 @@ pub fn unload(world: &mut World) {
     env.env = default();
     env.dirty = true;
     world.remove_non_send::<Vm>();
+    if std::mem::take(&mut world.resource_mut::<MenuOpen>().0) { world.resource_mut::<Time<Virtual>>().unpause(); }
     world_api::reset(world);
 }
 
@@ -322,10 +360,13 @@ fn call(world: &mut World, pick: fn(&Vm) -> &LuaFunction, what: &str, args: impl
 }
 
 fn tick(world: &mut World) {
-    let dt = world.resource::<Time>().delta_secs();
-    if dt <= 0.0 || !world.resource::<Running>().0 {
-        return;
+    if !world.resource::<Running>().0 { return; }
+    if world.resource::<MenuOpen>().0 {
+        call(world, |v| &v.menu, "pause menu", ());
+        return next_scene(world);
     }
+    let dt = world.resource::<Time>().delta_secs();
+    if dt <= 0.0 { return; }
     for (a, b, start, sensor, speed) in world_api::take_contacts(world) {
         call(world, |v| &v.contact, "contact", (a.to_bits() as f64, b.to_bits() as f64, start, sensor, speed));
     }
@@ -337,6 +378,10 @@ fn tick(world: &mut World) {
         call(world, |v| &v.anim, "animation event", (e.to_bits() as f64, n));
     }
     call(world, |v| &v.tick, "update", dt);
+    next_scene(world);
+}
+
+fn next_scene(world: &mut World) {
     // A scene asked for during the frame loads now, with time enough to build a large level.
     let next = world.get_non_send::<Vm>().map(|v| v.pending.clone());
     if let Some(f) = next {

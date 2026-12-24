@@ -1,1 +1,4 @@
-return { title = "Sandbox", start = "main" }
+return {
+	title = "Sandbox", start = "main",
+	controls = { { "Escape", "Pause" } },
+}

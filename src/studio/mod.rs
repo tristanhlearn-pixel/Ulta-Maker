@@ -113,6 +113,8 @@ pub struct Studio {
     // View
     over_view: bool,
     dragging: bool,
+    /// The game asked to end.
+    quit: bool,
     pivot_dist: f32,
     fly_speed: f32,
     frame: Option<(Vec3, f32)>,
@@ -128,6 +130,13 @@ pub struct Studio {
     checked: Instant,
     frame_ms: f32,
     styled: bool,
+}
+
+/// "Quit" in a game that runs inside the editor. Returns false outside of it.
+pub fn quit_game(world: &mut World) -> bool {
+    let Some(mut s) = world.get_resource_mut::<Studio>() else { return false };
+    s.quit = true;
+    true
 }
 
 impl Studio {
@@ -206,7 +215,7 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
         root: root.into(), page: Page::Hub, games: hub::cards(root), game: None, scene, scenes: vec![], playing: false, fly: true, selected: None, before: None, about: Value::Null, filter: String::new(), bottom: Bottom::Assets, show_ui: true,
         code: String::new(), history: vec![], back: 0, log: vec![], unread: 0, edits: Edits::default(), saved: Edits::default(), undo: vec![], redo: vec![], env,
         assets: Default::default(), tabs: vec![], tab: 0, thumbs: HashMap::new(), worker: worker::Worker::new(root), assistant: assistant::Assistant::new(), exporting: None, new_game: None, new_asset: None, leave: None, toast: None,
-        over_view: false, dragging: false, pivot_dist: 10.0, fly_speed: 8.0, frame: None, view: egui::Rect::NOTHING, held: false, picture: None, next: None, newest: None, checked: Instant::now(), frame_ms: 16.0, styled: false,
+        over_view: false, dragging: false, quit: false, pivot_dist: 10.0, fly_speed: 8.0, frame: None, view: egui::Rect::NOTHING, held: false, picture: None, next: None, newest: None, checked: Instant::now(), frame_ms: 16.0, styled: false,
     });
     app.add_plugins((EguiPlugin::default(), TransformGizmoPlugin));
     // Before any camera exists, or the first one would take the panels.
@@ -226,11 +235,15 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
         app.add_systems(Last, move |w: &mut World, mut n: Local<u32>| { *n += 1; if *n == 5 { act(w, Act::Open(g.clone())); } });
     }
     app.add_systems(EguiPrimaryContextPass, draw);
-    app.add_systems(Update, (keys, camera::fly, pick, link::serve, watch, record, assets::collect).chain());
+    app.add_systems(Update, (quitting, keys, camera::fly, pick, link::serve, watch, record, assets::collect).chain());
     app.init_resource::<RealCursor>().init_schedule(CursorBack);
     app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_after(PostUpdate, CursorBack);
     app.add_systems(CursorBack, (cursor_out, view_setup).chain());
     app.add_systems(PreUpdate, cursor_in.after(bevy_egui::EguiPreUpdateSet::BeginPass).before(crate::ui::Clicks));
+}
+
+fn quitting(world: &mut World) {
+    if std::mem::take(&mut world.resource_mut::<Studio>().quit) { act(world, Act::Stop); }
 }
 
 fn draw(world: &mut World, params: &mut bevy::ecs::system::SystemState<EguiContexts>) {

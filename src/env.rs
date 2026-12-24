@@ -128,6 +128,8 @@ pub struct EnvState {
     pub dirty: bool,
     /// Skips effects that need many frames to settle, for quick looks on software renderers.
     pub fast: bool,
+    /// The player's choice: 1 low, 2 medium, 3 as the game was made, 4 ultra. 0 counts as 3.
+    pub quality: u8,
     sky_key: u64,
 }
 
@@ -193,6 +195,35 @@ pub fn sky_probe(w: &mut World, cam: Entity) {
     }
 }
 
+/// Trades detail for speed. Colours, light and mood stay as the game set them.
+fn at_quality(mut e: Env, q: u8) -> Env {
+    match q {
+        1 => {
+            e.ao = 0.0;
+            (e.contact_shadows, e.ssr, e.dof, e.motion_blur, e.sun_soft) = (false, false, None, 0.0, 0.0);
+            e.shadow_size = (e.shadow_size / 2).clamp(512, 1024);
+            e.shadow_cascades = e.shadow_cascades.min(2);
+            e.shadow_distance *= 0.6;
+            e.volumetric_steps = (e.volumetric_steps / 3).max(12);
+            if e.aa == Aa::Taa || e.aa == Aa::Smaa { e.aa = Aa::Fxaa; }
+        }
+        2 => {
+            (e.contact_shadows, e.sun_soft) = (false, 0.0);
+            e.shadow_size = (e.shadow_size / 2).max(1024);
+            e.shadow_cascades = e.shadow_cascades.min(3);
+            e.volumetric_steps = (e.volumetric_steps / 2).max(16);
+        }
+        4 => {
+            e.shadow_size = (e.shadow_size * 2).min(8192);
+            e.shadow_distance *= 1.4;
+            e.shadow_cascades = 4;
+            e.volumetric_steps = e.volumetric_steps * 3 / 2;
+        }
+        _ => {}
+    }
+    e
+}
+
 /// Pushes the environment onto the sun, sky and camera.
 fn apply(world: &mut World) {
     let new_cam = world.query_filtered::<Entity, Added<MainCamera>>().iter(world).next().is_some();
@@ -202,7 +233,7 @@ fn apply(world: &mut World) {
     let (e, fast) = {
         let mut s = world.resource_mut::<EnvState>();
         s.dirty = false;
-        (s.env.clone(), s.fast)
+        (at_quality(s.env.clone(), s.quality), s.fast)
     };
     let Ok(cam) = world.query_filtered::<Entity, With<MainCamera>>().single(world) else { return };
     let sun = match world.query_filtered::<Entity, With<Sun>>().iter(world).next() {

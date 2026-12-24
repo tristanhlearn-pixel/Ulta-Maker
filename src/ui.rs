@@ -11,6 +11,31 @@ pub struct Ui {
     ids: HashMap<(String, String), Entity>,
     /// Buttons pressed since the last check: `(screen, id)`.
     pub clicks: Vec<(String, String)>,
+    fonts: HashMap<String, Handle<Font>>,
+}
+
+/// The letters everything uses unless it asks for others, built in so that they are always there.
+const BODY: &[u8] = include_bytes!("../library/fonts/body.ttf");
+
+/// The bytes of a font: `body bold title mono`, a file in the game's `fonts/`, or `files/x.ttf`.
+pub fn font_file(w: &World, name: &str) -> LuaResult<Vec<u8>> {
+    let lib = crate::script::library(&w.resource::<crate::app::Root>().0).join("fonts");
+    let own = w.get_resource::<crate::script::Game>().map(|g| g.dir.join("fonts"));
+    let plain = !name.contains(['/', '\\', '.']);
+    let list = |d: &std::path::Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".ttf")?.to_string())).collect::<Vec<_>>();
+    let found = if plain { own.iter().chain([&lib]).map(|d| d.join(format!("{name}.ttf"))).find(|f| f.is_file()) } else { Some(crate::script::game_file(w, name)?) };
+    let Some(f) = found else { let have: Vec<String> = own.iter().chain([&lib]).flat_map(|d| list(d)).collect(); return err(unknown("font", name, have.iter().map(|s| s.as_str()))) };
+    let b = std::fs::read(&f).map_err(|e| LuaError::runtime(format!("{}: {e}", f.display())))?;
+    if ab_glyph::FontRef::try_from_slice(&b).is_err() { return err(format!("{name} is not a font this engine can read (use .ttf or .otf)")); }
+    Ok(b)
+}
+
+fn font(w: &mut World, name: &str) -> LuaResult<Handle<Font>> {
+    if let Some(h) = w.resource::<Ui>().fonts.get(name) { return Ok(h.clone()); }
+    let b = font_file(w, name)?;
+    let h = w.resource_mut::<Assets<Font>>().add(Font::from_bytes(b));
+    w.resource_mut::<Ui>().fonts.insert(name.into(), h.clone());
+    Ok(h)
 }
 
 #[derive(Component)]
@@ -23,7 +48,16 @@ struct Hover(Color, Color);
 pub struct Clicks;
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Ui>().add_systems(PreUpdate, clicks.in_set(Clicks).after(bevy::ui::UiSystems::Focus).after(bevy::input::InputSystems));
+    let _ = app.world_mut().resource_mut::<Assets<Font>>().insert(&Handle::default(), Font::from_bytes(BODY.to_vec()));
+    app.init_resource::<Ui>().add_systems(PreUpdate, scale).add_systems(PreUpdate, clicks.in_set(Clicks).after(bevy::ui::UiSystems::Focus).after(bevy::input::InputSystems));
+}
+
+/// Interfaces are laid out as if the view were 900 pixels high, so they keep their proportions on
+/// every screen, in the editor and in pictures.
+fn scale(cam: Query<&Camera, With<crate::env::MainCamera>>, mut s: ResMut<UiScale>) {
+    let Some(h) = cam.iter().next().and_then(|c| c.logical_viewport_size()).map(|v| v.y) else { return };
+    let k = (h / 900.0).clamp(0.25, 6.0);
+    if (s.0 - k).abs() > 0.002 { s.0 = k; }
 }
 
 /// Tests the buttons directly rather than through Bevy's `Interaction`, which needs a window: this way
@@ -101,11 +135,12 @@ fn build(w: &mut World, screen: &str, t: LuaTable, parent: Option<Entity>) -> Lu
     if let Some(r) = o.get::<f32>("rotate")? { x.insert(UiTransform::from_rotation(Rot2::degrees(r))); }
     if let Some(s) = o.s("text")? {
         let size = o.f("size", 18.0)?;
-        x.insert((Text::new(s), TextFont { font_size: bevy::text::FontSize::Px(size), ..default() }, TextColor(o.get::<Col>("color")?.map_or(Color::WHITE, |c| color(c.0)))));
+        let face = match o.s("font")? { Some(n) => { let id = x.id(); let h = x.world_scope(|w| font(w, &n))?; x = w.entity_mut(id); h } None => Handle::default() };
+        x.insert((Text::new(s), TextFont { font: face.into(), font_size: bevy::text::FontSize::Px(size), ..default() }, TextColor(o.get::<Col>("color")?.map_or(Color::WHITE, |c| color(c.0)))));
         if o.flag("shadow", false)? { x.insert(TextShadow { offset: Vec2::splat((size * 0.06).max(1.0)), color: Color::BLACK.with_alpha(0.7) }); }
         if let Some(a) = o.s("textAlign")? { x.insert(TextLayout::justify(match a.as_str() { "left" => Justify::Left, "center" => Justify::Center, "right" => Justify::Right, k => return err(unknown(&format!("{what} textAlign"), k, ["left", "center", "right"].into_iter())) })); }
     }
-    o.allow(&["size", "color", "shadow", "textAlign"]);
+    o.allow(&["size", "color", "shadow", "textAlign", "font"]);
     let click = o.flag("button", false)?;
     if click {
         let Some(i) = &id else { return err(format!("{what}: a button needs an `id`; clicks arrive as world.on(\"ui\", function(screen, id) end)")) };
@@ -142,6 +177,8 @@ pub fn set(w: &mut World, screen: &str, t: Option<LuaTable>) -> LuaResult<()> {
     let Some(t) = t else { return Ok(()) };
     // The outer table may be one element or a list of them, laid over the whole screen.
     let root = w.spawn((Owned, Name::new(format!("ui {screen}")), Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, FocusPolicy::Pass, Pickable::IGNORE)).id();
+    // The engine's own screens lie over everything a game shows.
+    if screen.starts_with("__") { w.entity_mut(root).insert(GlobalZIndex(1000)); }
     w.resource_mut::<Ui>().roots.insert(screen.into(), root);
     let r = if t.raw_len() > 0 { t.sequence_values::<LuaTable>().try_for_each(|c| build(w, screen, c?, Some(root)).map(|_| ())) } else { build(w, screen, t, Some(root)).map(|_| ()) };
     if r.is_err() { w.despawn(root); w.resource_mut::<Ui>().roots.remove(screen); }
@@ -180,5 +217,6 @@ pub fn reset(w: &mut World) {
     let r: Vec<Entity> = u.roots.drain().map(|x| x.1).collect();
     u.ids.clear();
     u.clicks.clear();
+    u.fonts.clear();
     for e in r { if w.get_entity(e).is_ok() { w.despawn(e); } }
 }

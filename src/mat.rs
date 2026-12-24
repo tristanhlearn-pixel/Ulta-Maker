@@ -282,6 +282,10 @@ impl MatSpec {
         self.surface.contains("scene(") || self.functions.contains("scene(")
     }
 
+    pub fn see_through(&self) -> bool {
+        !matches!(self.blend, Blend::Opaque | Blend::Clip) || self.transmission > 0.0 || self.sees_behind() || self.surface.contains("s.transmission")
+    }
+
     fn alpha(&self) -> AlphaMode {
         if self.sees_behind() { return if self.blend == Blend::Clip { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque }; }
         match self.blend {

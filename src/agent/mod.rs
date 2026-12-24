@@ -337,6 +337,29 @@ impl Session {
         let a: Look = args(a)?;
         let e = self.open(a.game.clone(), a.scene.clone(), a.fresh, r)?;
         if let Some(id) = &a.asset {
+            // "materials/*" or "fx/fire, fx/smoke": one small picture of each, side by side.
+            if id.contains(['*', ',']) {
+                let mut all = Vec::new();
+                for p in id.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                    let (kind, want) = p.split_once('/').ok_or_else(|| format!("\"{p}\" is not like \"materials/*\""))?;
+                    let (start, end) = want.split_once('*').unwrap_or((want, "\0"));
+                    let hits: Vec<String> = script::list(e.world(), kind).into_iter().filter(|n| if end == "\0" { n == want } else { n.starts_with(start) && n.ends_with(end) }).map(|n| format!("{kind}/{n}")).collect();
+                    if hits.is_empty() { return Err(format!("nothing matches {p}")); }
+                    all.extend(hits);
+                }
+                if all.len() > 36 { return Err(format!("that is {} assets; at most 36 fit in one answer. Narrow it down, such as \"materials/m*\"", all.len())); }
+                let small = Look { thumb: true, size: Some(a.size.unwrap_or([320, 240])), frames: a.frames.or(Some(3)), seconds: a.seconds, distance: a.distance, ..args(json!({}))? };
+                let mut shots = Vec::new();
+                for id in all {
+                    let mut one = Reply::default();
+                    match look_asset(e, &id, &small, &mut one) {
+                        Ok(()) => if let Some(i) = one.images.first().and_then(|b| image::load_from_memory(b).ok()) { shots.push((id, i.to_rgba8())); },
+                        Err(m) => r.line(format!("ERROR {id}: {m}")),
+                    }
+                }
+                for c in shots.chunks(12) { r.images.push(sheet::encode(sheet::compose(c.to_vec()))); }
+                return Ok(());
+            }
             return look_asset(e, id, &a, r);
         }
         let views = match (&a.views, &a.entity) {
@@ -738,6 +761,14 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 // The moment with the most going on says most about an effect.
                 if a.thumb { out.into_iter().max_by_key(|(_, i)| busy(i)).into_iter().collect() } else { out }
             }
+            "post" => {
+                // A small scene with depth, colour, light and shadow for the filter to work on.
+                run(w, "(function() local V = vec3 local function s(n, m, mat, p, r) world.spawn({name='__' .. n, model=m, material=mat, pos=p, rot=r}) end s('f', geo.plane(80, 80), '#8a8478 rough=0.9', V(0, 0, 0)) s('a', geo.sphere(0.8, {segs=48}), '#c8402a rough=0.35', V(-1.5, 0.8, 0)) s('b', geo.box(1.4, 1.4, 1.4, {bevel=0.06}):masks(), '#e0b040 rough=0.5', V(0.6, 0.7, -0.6), V(0, 30, 0)) s('c', geo.cylinder(0.5, 2.4, {segs=32, bevel=0.03}), '#3a78b0 rough=0.4', V(2.4, 1.2, -2.5)) s('d', geo.torus(0.6, 0.2), '#4aa060 rough=0.4', V(0.2, 0.2, 1.5)) s('e', geo.box(12, 3, 0.4), '#9a8f86 rough=0.9', V(0, 1.5, -7)) s('g', geo.sphere(0.3), '#ffffff glow=6', V(-0.4, 0.4, 1.0)) end)()".into())?;
+                run(w, format!("(function() local d = __engine.load('post', {name:?}) world.post('__look', d) for k, v in {par} or {{}} do world.postSet('__look', k, v) end end)()"))?;
+                let out = render_views(e, &[View::At { pos: [0.4, 2.0, 5.6], look: [0.2, 0.7, -1.0] }], None, a.size.map_or(uvec2(960, 540), UVec2::from), a.high, None).map(|v| v.into_iter().map(|(_, i)| (name.to_string(), i)).collect());
+                run(e.world(), "world.post('__look', nil)".into())?;
+                out?
+            }
             "sounds" => {
                 let c = script::enter(w, || script::with(|w| crate::audio::clip(w, name))).map_err(|e| script::opts::plain(&e))?;
                 let peak = c.data.iter().fold(0.0f32, |m, x| m.max(x.abs()));
@@ -746,7 +777,11 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 vec![(name.to_string(), crate::audio::picture(&c))]
             }
             "materials" => {
-                run(w, format!("(function() local m = {name:?} world.spawn({{name='__a', model=geo.sphere(0.5, {{segs=64}}):masks(), material=m, pos=vec3(-1.15, 0.5, 0)}}) world.spawn({{name='__b', model=geo.box(0.9, 0.9, 0.9, {{bevel=0.05, bevelSegs=3, segs=6}}):masks(), material=m, pos=vec3(0.1, 0.45, 0), rot=vec3(0, 28, 0)}}) world.spawn({{name='__c', model=geo.torus(0.35, 0.15, {{segs=64, sides=24}}):rotate(vec3(70, 0, 0)):masks(), material=m, pos=vec3(1.3, 0.5, 0)}}) world.spawn({{name='__floor', model=geo.plane(40, 40), material='#6b6c6e rough=0.9'}}) world.spawn({{name='__wall', model=geo.plane(5, 3):rotate(vec3(90, 0, 0)), material=m, pos=vec3(0, 1.5, 1.6), rot=vec3(0, 180, 0)}}) end)()"))?;
+                run(w, format!("__engine.checkMaterial({name:?})"))?;
+                // Something to see through things: a wall of the same material would only hide itself.
+                let clear = w.resource::<script::assets::Assets_>().mat_specs.get(name).is_some_and(|s| s.see_through());
+                run(w, "world.material('__checker', {rough=0.8, surface=[[ let q = floor(c.wpos.xy * 2.5); let k = fract((q.x + q.y) * 0.5) * 2.0; s.albedo = mix(vec3<f32>(0.75, 0.72, 0.66), vec3<f32>(0.10, 0.16, 0.24), k); ]]}) and nil".into())?;
+                run(w, format!("(function() local m = {name:?} local function s(n, g, p, r, mm) local e = world.spawn({{name=n, model=g, material=mm or m, pos=p, rot=r}}) if not mm then for k, v in {par} or {{}} do e:set(k, v) end end end s('__a', geo.sphere(0.5, {{segs=64}}):masks(), vec3(-1.15, 0.5, 0)) s('__b', geo.box(0.9, 0.9, 0.9, {{bevel=0.05, bevelSegs=3, segs=6}}):masks(), vec3(0.1, 0.45, 0), vec3(0, 28, 0)) s('__c', geo.torus(0.35, 0.15, {{segs=64, sides=24}}):rotate(vec3(70, 0, 0)):masks(), vec3(1.3, 0.5, 0)) s('__floor', geo.plane(40, 40), nil, nil, '#6b6c6e rough=0.9') s('__wall', geo.plane(5, 3):rotate(vec3(90, 0, 0)), vec3(0, 1.5, 1.6), vec3(0, 180, 0), {}) end)()", if clear { "'__checker'" } else { "nil" }))?;
                 render_views(e, &[View::At { pos: [0.6, 1.3, -3.4], look: [0.05, 0.55, 0.0] }], None, a.size.map_or(uvec2(960, 540), UVec2::from), a.high, None)?.into_iter().map(|(_, i)| (name.to_string(), i)).collect()
             }
             "textures" => {
@@ -757,7 +792,7 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 { let mut s = e.world().resource_mut::<EnvState>(); s.env = env::Env { sky: env::SkyKind::Color(Vec3::splat(0.05)), tonemap: bevy::core_pipeline::tonemapping::Tonemapping::None, bloom: 0.0, ..old }; s.dirty = true; }
                 render_views(e, &[View::At { pos: [0.0, 0.0, -1.34], look: [0.0, 0.0, 0.0] }], None, a.size.map_or(uvec2(1500, 520), UVec2::from), a.high, None)?
             }
-            k => return Err(format!("cannot preview \"{k}\"; use models, materials, textures, prefabs, anims, fx, sounds or files. Spawn anything else with exec and look at the scene")),
+            k => return Err(format!("cannot preview \"{k}\"; use models, materials, textures, prefabs, anims, fx, post, sounds or files. Spawn anything else with exec and look at the scene")),
         };
         if a.thumb { r.sheet(shots.into_iter().map(|(_, i)| (String::new(), i)).collect()) } else { r.sheet(shots) }
         Ok(())

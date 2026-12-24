@@ -90,7 +90,7 @@ pub fn plugin(app: &mut App) {
     w.insert_resource(q);
     app.add_systems(PostUpdate, collect);
     // Injected input goes in after the real devices so "just pressed" lasts exactly one frame.
-    app.init_resource::<FakeKeys>().add_systems(PreUpdate, fake_keys.after(bevy::input::InputSystems));
+    app.init_resource::<FakeKeys>().add_systems(PreUpdate, fake_keys.after(bevy::input::InputSystems).before(crate::ui::Clicks));
 }
 
 /// Key changes queued by a playtest: `(name, down)`.
@@ -921,7 +921,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         }
         o.finish()
     }));
-    f!("project", |_, p: V3| with(|w| { let (c, t) = w.query_filtered::<(&Camera, &Transform), With<MainCamera>>().single(w).map_err(LuaError::external)?; Ok(c.world_to_viewport(&GlobalTransform::from(*t), p.0).ok().map(|v| V3(v.extend(0.0)))) }));
+    f!("project", |_, p: V3| with(|w| { let (c, t) = w.query_filtered::<(&Camera, &Transform), With<MainCamera>>().single(w).map_err(LuaError::external)?; Ok(c.world_to_viewport(&GlobalTransform::from(*t), p.0).ok().map(|v| V3((v / w.resource::<bevy::ui::UiScale>().0).extend(0.0)))) }));
     f!("cursorRay", |_, ()| with(|w| {
         let fake = w.get_resource::<FakeMouse>().and_then(|f| f.cursor);
         let cur = fake.or_else(|| w.query::<&Window>().iter(w).next().and_then(|x| x.cursor_position()));
@@ -929,7 +929,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         let p = cur.or_else(|| c.logical_viewport_size().map(|s| s * 0.5)).unwrap_or_default();
         Ok(c.viewport_to_world(&GlobalTransform::from(*t), p).ok().map(|r| (V3(r.origin), V3(*r.direction))).unwrap_or((V3(t.translation), V3(*t.forward()))))
     }));
-    f!("screenSize", |_, ()| with(|w| { let c = w.query_filtered::<&Camera, With<MainCamera>>().single(w).map_err(LuaError::external)?; let s = c.logical_viewport_size().unwrap_or(vec2(1280.0, 720.0)); Ok(V3(s.extend(0.0))) }));
+    f!("screenSize", |_, ()| with(|w| { let c = w.query_filtered::<&Camera, With<MainCamera>>().single(w).map_err(LuaError::external)?; let s = c.logical_viewport_size().unwrap_or(vec2(1280.0, 720.0)); let k = w.resource::<bevy::ui::UiScale>().0; Ok(V3((s / k).extend(0.0))) }));
     f!("env", |_, t: LuaTable| with(|w| set_env(w, t)));
     // Sound
     f!("sound", |_, (n, pos, follow, vol, pitch, looped, fade): (LuaValue, Option<V3>, Option<f64>, f32, f32, Option<bool>, f32)| with(|w| {
@@ -1040,6 +1040,34 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     }));
     f!("grabMouse", |_, on: bool| with(|w| {
         if let Some(mut c) = w.query::<&mut bevy::window::CursorOptions>().iter_mut(w).next() { c.visible = !on; c.grab_mode = if on { bevy::window::CursorGrabMode::Locked } else { bevy::window::CursorGrabMode::None }; }
+        Ok(())
+    }));
+    // The pause menu and what players may set there
+    f!("menu", |_, on: bool| with(|w| {
+        w.resource_mut::<super::MenuOpen>().0 = on;
+        let mut t = w.resource_mut::<Time<Virtual>>();
+        if on { t.pause() } else { t.unpause() }
+        Ok(())
+    }));
+    f!("host", |_, ()| with(|w| Ok(if w.contains_resource::<crate::studio::Studio>() { "editor" } else if w.query_filtered::<(), With<bevy::window::PrimaryWindow>>().iter(w).next().is_some() { "window" } else { "test" })));
+    f!("focused", |_, ()| with(|w| Ok(w.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>().iter(w).next().is_none_or(|x| x.focused))));
+    f!("quality", |_, q: u8| with(|w| { let mut e = w.resource_mut::<EnvState>(); if e.quality != q { e.quality = q; e.dirty = true; } Ok(()) }));
+    f!("window", |_, (full, vsync): (bool, bool)| with(|w| {
+        // In the editor the window belongs to the editor.
+        if w.contains_resource::<crate::studio::Studio>() { return Ok(()); }
+        use bevy::window::{MonitorSelection, PresentMode, WindowMode};
+        if let Some(mut x) = w.query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>().iter_mut(w).next() {
+            let mode = if full { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
+            if x.mode != mode { x.mode = mode; }
+            let p = if vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+            if x.present_mode != p { x.present_mode = p; }
+        }
+        Ok(())
+    }));
+    f!("quit", |_, ()| with(|w| {
+        if crate::studio::quit_game(w) { return Ok(()); }
+        crate::logs::push("print", "the player chose to quit");
+        w.write_message(AppExit::Success);
         Ok(())
     }));
     f!("time", |_, ()| with(|w| Ok(w.resource::<Time>().elapsed_secs_f64())));
