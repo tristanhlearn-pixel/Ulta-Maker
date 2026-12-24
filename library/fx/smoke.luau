@@ -1,0 +1,2 @@
+-- Thick rising smoke. Scale it from a chimney to a burning building.
+return { rate = 16, life = { 3, 5 }, shape = { type = "disc", radius = 0.25 }, speed = { 1, 1.8 }, spread = 10, size = { 0.7, 1.2 }, scale = { 0.5, 3 }, spin = { -20, 20 }, sprite = "smoke", lit = true, color = { "#26231f", "#4d4944", "#6b6761" }, alpha = { { 0, 0 }, { 0.12, 0.6 }, { 0.6, 0.35 }, { 1, 0 } }, turbulence = { strength = 0.9, scale = 1.8 }, soft = 0.8 }

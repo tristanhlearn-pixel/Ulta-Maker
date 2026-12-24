@@ -1,0 +1,2 @@
+-- Fireflies wandering and blinking over a clearing.
+return { rate = 7, life = { 5, 9 }, shape = { type = "box", size = vec3(8, 1.6, 8) }, size = { 0.04, 0.07 }, sprite = "soft", blend = "add", glow = 7, color = "#d8ff6a", turbulence = { strength = 0.9, scale = 1.1 }, drag = 0.6, init = [[ p.pos.y += 0.9; ]], look = [[ color.a *= pow(0.5 + 0.5 * sin(time * (1.6 + seed) + seed * 80.0), 3.0) * smoothstep(0.0, 0.1, t) * smoothstep(1.0, 0.9, t); ]] }

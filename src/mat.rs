@@ -342,6 +342,50 @@ impl MatSpec {
     }
 }
 
+/// Checks a material's own code in a small stand-in for the full shader, which only the graphics card's
+/// compiler gets to see whole. Takes a few milliseconds and names the line that is wrong.
+pub fn check(m: &MatSpec) -> Result<(), String> {
+    let parts = [&m.vertex, &m.surface, &m.light, &m.functions];
+    // Code that reaches into Bevy's own shader modules is beyond the stand-in.
+    if parts.iter().all(|p| p.trim().is_empty()) || parts.iter().any(|p| p.contains("::")) { return Ok(()); }
+    let cut = |a: &str, b: &str| { let i = TEMPLATE.find(a).expect("template"); &TEMPLATE[i..i + TEMPLATE[i..].find(b).expect("template")] };
+    let own = crate::gpu::own;
+    let user: String = m.uniforms.iter().enumerate().map(|(i, u)| format!("let {} = U.user[{i}]{};\n", u.0, swizzle(u.2))).collect();
+    let tex: String = ["tex0", "tex1", "tex2", "tex3"].into_iter().chain(m.textures.iter().map(|t| t.0.as_str())).map(|n| format!("fn {n}(uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, uv); }}\nfn {n}_grad(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, dx); }}\nfn {n}_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> {{ return vec4<f32>(uv, lod, lod); }}\n")).collect();
+    let src = format!(
+        "{}{}{}
+struct View {{ world_position: vec3<f32>, exposure: f32, viewport: vec4<f32>, mip_bias: f32, clip_from_world: mat4x4<f32>, world_from_clip: mat4x4<f32>, world_from_view: mat4x4<f32>, view_from_world: mat4x4<f32>, clip_from_view: mat4x4<f32>, view_from_clip: mat4x4<f32> }};
+var<private> view: View;
+var<private> ultra: UltraParams;
+fn params() -> UltraParams {{ return ultra; }}
+{tex}
+fn wind_sway(p: vec3<f32>, origin: vec3<f32>, t: f32, amount: f32) -> vec3<f32> {{ return p; }}
+fn behind(c: Ctx) -> f32 {{ return 1.0; }}
+fn scene(c: Ctx, offset: vec2<f32>, blur: f32) -> vec3<f32> {{ return vec3<f32>(blur); }}
+{}
+fn check_vertex(lp: vec3<f32>, origin: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, time: f32, tag: u32) -> vec3<f32> {{
+    var p = lp; var n = vec3<f32>(0.0, 1.0, 0.0); var mask = vec2<f32>(1.0); let U = params();
+    {{ {user}{} }}
+    return p + n + vec3<f32>(mask, 0.0);
+}}
+fn check_surface(c: Ctx) -> Surf {{
+    var s: Surf; let U = params(); let flags = U.flags.x; let time = c.time; let uv = c.uv;
+    {{ {user}{} }}
+    return s;
+}}
+fn check_light(c: Ctx, s0: Surf) -> vec4<f32> {{
+    var s = s0; var color = vec4<f32>(1.0); let U = params(); let time = c.time;
+    {{ {user}{} }}
+    return color;
+}}
+@fragment fn main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{ var c: Ctx; c.wpos = at.xyz; let s = check_surface(c); return check_light(c, s) + vec4<f32>(check_vertex(at.xyz, at.xyz, at.xy, at, at.x, 0u), 1.0); }}
+",
+        cut("struct UltraParams {", "@if(BINDLESS)"), NOISE, cut("/// What the surface looks like", "/// Bends geometry"),
+        own("functions", &m.functions), own("vertex", &m.vertex), own("surface", &m.surface), own("light", &m.light)
+    );
+    crate::gpu::validate(&src)
+}
+
 pub fn create(world: &mut World, name: &str, spec: &MatSpec) -> Mat {
     let src = spec.shader_source();
     let shader = crate::gpu::hash(&src);

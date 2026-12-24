@@ -124,6 +124,11 @@ fn hexes(uv: vec2<f32>, freq: f32) -> vec4<f32> {
     let k = abs(g);
     return vec4<f32>(g, 0.5 - max(dot(k, normalize(s)), k.x), hash21(round((id - per * floor(id / per + 0.0001)) * 4.0) + 0.5));
 }
+// The same noises from 0 to 1, spread over the whole range.
+fn noise2u(p: vec2<f32>) -> f32 { return sat(noise2(p) * 0.72 + 0.5); }
+fn noise3u(p: vec3<f32>) -> f32 { return sat(noise3(p) * 0.72 + 0.5); }
+fn fbm2u(p: vec2<f32>, oct: i32) -> f32 { return sat(fbm2(p, oct) * 0.95 + 0.5); }
+fn fbm3u(p: vec3<f32>, oct: i32) -> f32 { return sat(fbm3(p, oct) * 0.95 + 0.5); }
 fn curl3(p: vec3<f32>) -> vec3<f32> {
     let e = vec2<f32>(0.05, 0.0);
     let o = vec3<f32>(31.4, 57.1, 13.7);

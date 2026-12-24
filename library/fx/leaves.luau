@@ -1,0 +1,3 @@
+-- Leaves tumbling down on the wind.
+return { rate = 9, life = { 5, 8 }, shape = { type = "box", size = vec3(9, 1, 9) }, size = { 0.07, 0.13 }, sprite = "none", blend = "alpha", lit = true, spin = { -160, 160 }, color = "#ffffff", turbulence = { strength = 1.5, scale = 1.5 }, collide = true, bounce = 0, init = [[ p.pos.y += 5.0; p.vel = vec3<f32>(0.7, -0.7, 0.2); ]],
+	look = [[ let w = vec2<f32>(q.x * (1.6 + sin(time * 5.0 + seed * 40.0)), q.y); let d = length(vec2<f32>(w.x * 1.7, w.y)) + abs(w.y) * 0.12; color = vec4<f32>(mix(mix(vec3<f32>(0.55, 0.09, 0.02), vec3<f32>(0.75, 0.30, 0.03), seed), vec3<f32>(0.22, 0.10, 0.03), smoothstep(0.06, 0.0, abs(w.x)) * 0.7), smoothstep(0.95, 0.8, d) * smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.9, t)); ]] }

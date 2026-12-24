@@ -1,0 +1,2 @@
+-- Glowing embers drifting on hot air, for ruins and forges. Spread over a wide disc.
+return { rate = 26, life = { 2.5, 5 }, shape = { type = "disc", radius = 3 }, speed = { 0.2, 0.7 }, gravity = vec3(0, 0.35, 0), size = { 0.012, 0.035 }, sprite = "disc", blend = "add", glow = 9, turbulence = { strength = 1.6, scale = 1.6 }, color = { "#ffd28a", "#ff7a26", "#a02a08" }, alpha = { { 0, 0 }, { 0.1, 1 }, { 0.75, 0.9 }, { 1, 0 } }, look = [[ color.a *= 0.65 + 0.35 * sin(time * 14.0 + seed * 90.0); ]] }

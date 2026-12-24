@@ -1,0 +1,2 @@
+-- Rain around the camera: parent it to world.camera. Drops stop at whatever is visible.
+return { rate = 1600, life = 0.75, shape = { type = "box", size = vec3(26, 0.5, 26) }, gravity = 4, size = { 0.012, 0.02 }, sprite = "spark", stretch = 0.055, blend = "add", glow = 0.22, color = "#c4d4e2", alpha = 0.7, collide = true, bounce = 0, soft = 0, init = [[ p.pos.y += 8.0; p.vel = vec3<f32>(1.2, -17.0 - rand() * 4.0, 0.4); ]] }

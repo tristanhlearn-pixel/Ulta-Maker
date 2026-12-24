@@ -56,20 +56,19 @@ fn depth_at(uv: vec2<f32>) -> f32 {{ if raw_depth(uv) <= 0.0 {{ return 1e6; }} r
 fn normal_at(uv: vec2<f32>) -> vec3<f32> {{ let d = vec2<f32>(textureDimensions(fx_normal)); return normalize(textureLoad(fx_normal, vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.9999)) * d), 0).xyz * 2.0 - 1.0); }}
 /// Screen position of a world point: xy = uv, z > 0 when in front of the camera.
 fn project(p: vec3<f32>) -> vec3<f32> {{ let c = F.clip_from_world * vec4<f32>(p, 1.0); return vec3<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5, c.w); }}
-{functions}
+{}
 @fragment
 fn fragment(@builtin(position) frag: vec4<f32>, @location(0) uv_in: vec2<f32>) -> @location(0) vec4<f32> {{
     let uv = uv_in; let px = frag.xy; let size = F.size.xy; let time = F.cam.w;
     let texel = 1.0 / size;
     var color = scene(uv);
 {u}    {{
-// ---- effect code ----
-{code}
-// ---- end ----
+{}
     }}
     return vec4<f32>(color, 1.0);
 }}
-"
+",
+        crate::gpu::own("functions", functions), crate::gpu::own("code", code)
     )
 }
 

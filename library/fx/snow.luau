@@ -1,0 +1,2 @@
+-- Snowfall around the camera: parent it to world.camera.
+return { rate = 420, life = { 5, 8 }, shape = { type = "box", size = vec3(28, 8, 28) }, size = { 0.018, 0.045 }, sprite = "soft", blend = "alpha", lit = false, glow = 0.9, color = "#f4f8ff", alpha = { { 0, 0 }, { 0.1, 0.9 }, { 0.9, 0.9 }, { 1, 0 } }, turbulence = { strength = 0.7, scale = 2.4 }, init = [[ p.pos.y += 5.0; p.vel = vec3<f32>(0.35, -1.0 - rand() * 0.6, 0.15); ]] }

@@ -701,6 +701,8 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     {
         let mut s = w.resource_mut::<EnvState>();
         s.env = env::Env { cloud_cover: 0.35, sun_azimuth: 40.0, sun_elevation: 42.0, top: vec3(0.20, 0.30, 0.46), horizon: vec3(0.50, 0.55, 0.60), ground: vec3(0.20, 0.19, 0.18), shadow_distance: 60.0, ..default() };
+        // Most effects give off light, which a dark stage shows best.
+        if kind == "fx" { s.env = env::Env { top: vec3(0.03, 0.04, 0.06), horizon: vec3(0.07, 0.08, 0.11), ground: Vec3::splat(0.03), sun_intensity: 0.55, cloud_cover: 0.0, ..s.env.clone() }; }
         s.dirty = true;
     }
     let mut res = || -> Out {
@@ -741,25 +743,30 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 }
             }
             "fx" => {
-                run(w, "world.spawn({name='__floor', model=geo.plane(200, 200), material='#6f7072 rough=0.95', body='static'}) and nil".into())?;
+                run(w, "world.spawn({name='__floor', model=geo.plane(200, 200), material='#46474a rough=0.95', body='static'}) and nil".into())?;
+                // The empty stage, to tell the effect from it.
+                let look_at = |d: f32| [View::At { pos: [d * 0.62, d * 0.42, -d * 0.75], look: [0.0, d * 0.14, 0.0] }];
+                let thumb = a.size.map_or(uvec2(500, 380), UVec2::from);
+                let empty = if a.thumb { render_views(e, &look_at(a.distance.unwrap_or(9.0)), None, thumb * 2, a.high, None)?.pop().map(|v| v.1) } else { None };
+                let w = e.world();
                 run(w, format!("(function() local e = world.spawn({{name='__fx'}}) __fx = world.fx({name:?}, {{uniforms={par}, pos=vec3(0, 0.3, 0)}}) end)()"))?;
                 w.resource_mut::<script::Running>().0 = true;
                 let n = a.frames.unwrap_or(6).clamp(2, 24);
                 let total = a.seconds.unwrap_or(2.0).clamp(0.05, 60.0);
                 let d = a.distance.unwrap_or(9.0);
-                let v = [View::At { pos: [d * 0.62, d * 0.42, -d * 0.75], look: [0.0, d * 0.14, 0.0] }];
+                let v = look_at(d);
                 let mut out = Vec::new();
                 for i in 0..n {
                     // Earlier moments are closer together, where most effects do their work.
                     let at = |i: u32| (i as f32 / n as f32).powf(1.5) * total;
                     for _ in 0..(((at(i + 1) - at(i)) as f64 / TICK).round() as u32).max(1) { e.frame(TICK); }
-                    let mut s = render_views(e, &v, None, a.size.map_or(uvec2(500, 380), UVec2::from), a.high, None)?;
+                    let mut s = render_views(e, &v, None, if a.thumb { thumb * 2 } else { thumb }, a.high, None)?;
                     s[0].0 = format!("{:.2}s", at(i + 1));
                     out.extend(s);
                 }
                 script::exec(e.world(), "__fx:destroy() __fx = nil", Duration::from_secs(5))?;
                 // The moment with the most going on says most about an effect.
-                if a.thumb { out.into_iter().max_by_key(|(_, i)| busy(i)).into_iter().collect() } else { out }
+                match empty { Some(e) => out.into_iter().max_by_key(|(_, i)| differs(i, &e).0).map(|(l, i)| { let b = differs(&i, &e).1; (l, zoom(&i, b, thumb)) }).into_iter().collect(), None => out }
             }
             "post" => {
                 // A small scene with depth, colour, light and shadow for the filter to work on.
@@ -781,7 +788,7 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 // Something to see through things: a wall of the same material would only hide itself.
                 let clear = w.resource::<script::assets::Assets_>().mat_specs.get(name).is_some_and(|s| s.see_through());
                 run(w, "world.material('__checker', {rough=0.8, surface=[[ let q = floor(c.wpos.xy * 2.5); let k = fract((q.x + q.y) * 0.5) * 2.0; s.albedo = mix(vec3<f32>(0.75, 0.72, 0.66), vec3<f32>(0.10, 0.16, 0.24), k); ]]}) and nil".into())?;
-                run(w, format!("(function() local m = {name:?} local function s(n, g, p, r, mm) local e = world.spawn({{name=n, model=g, material=mm or m, pos=p, rot=r}}) if not mm then for k, v in {par} or {{}} do e:set(k, v) end end end s('__a', geo.sphere(0.5, {{segs=64}}):masks(), vec3(-1.15, 0.5, 0)) s('__b', geo.box(0.9, 0.9, 0.9, {{bevel=0.05, bevelSegs=3, segs=6}}):masks(), vec3(0.1, 0.45, 0), vec3(0, 28, 0)) s('__c', geo.torus(0.35, 0.15, {{segs=64, sides=24}}):rotate(vec3(70, 0, 0)):masks(), vec3(1.3, 0.5, 0)) s('__floor', geo.plane(40, 40), nil, nil, '#6b6c6e rough=0.9') s('__wall', geo.plane(5, 3):rotate(vec3(90, 0, 0)), vec3(0, 1.5, 1.6), vec3(0, 180, 0), {}) end)()", if clear { "'__checker'" } else { "nil" }))?;
+                run(w, format!("(function() local m = {name:?} local function s(n, g, p, r, mm) local e = world.spawn({{name=n, model=g, material=mm or m, pos=p, rot=r}}) if not mm then for k, v in {par} or {{}} do e:set(k, v) end end end s('__a', geo.sphere(0.5, {{segs=64}}):masks(), vec3(-1.15, 0.5, 0)) s('__b', geo.box(0.9, 0.9, 0.9, {{bevel=0.05, bevelSegs=3, segs=6}}):masks(), vec3(0.1, 0.45, 0), vec3(0, 28, 0)) s('__c', geo.torus(0.35, 0.15, {{segs=64, sides=24}}):rotate(vec3(70, 0, 0)):masks(), vec3(1.3, 0.5, 0)) s('__floor', geo.plane(40, 40), nil, nil, '#6b6c6e rough=0.9') s('__disc', geo.plane(1.1, 1.1):rotate(vec3(90, 0, 0)), vec3(-0.2, -50, 0)) s('__wall', geo.plane(5, 3):rotate(vec3(90, 0, 0)), vec3(0, 1.5, 1.6), vec3(0, 180, 0), {}) end)()", if clear { "'__checker'" } else { "nil" }))?;
                 render_views(e, &[View::At { pos: [0.6, 1.3, -3.4], look: [0.05, 0.55, 0.0] }], None, a.size.map_or(uvec2(960, 540), UVec2::from), a.high, None)?.into_iter().map(|(_, i)| (name.to_string(), i)).collect()
             }
             "textures" => {
@@ -809,12 +816,30 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     out
 }
 
-/// How much a picture differs from its own average.
-fn busy(i: &RgbaImage) -> u64 {
-    let n = (i.width() * i.height()).max(1) as u64;
-    let l = |p: &image::Rgba<u8>| p.0[..3].iter().map(|x| *x as u64).sum::<u64>();
-    let mean = i.pixels().map(l).sum::<u64>() / n;
-    i.pixels().map(|p| l(p).abs_diff(mean)).sum::<u64>()
+/// How much of a picture changed against the empty stage, and where: x, y, width, height.
+fn differs(i: &RgbaImage, empty: &RgbaImage) -> (u64, [u32; 4]) {
+    let (mut sum, mut lo, mut hi) = (0u64, uvec2(u32::MAX, u32::MAX), UVec2::ZERO);
+    for (x, y, p) in i.enumerate_pixels() {
+        let q = empty.get_pixel(x.min(empty.width() - 1), y.min(empty.height() - 1));
+        let d = (0..3).map(|k| p[k].abs_diff(q[k]) as u64).sum::<u64>();
+        if d < 40 { continue; }
+        sum += d;
+        lo = lo.min(uvec2(x, y));
+        hi = hi.max(uvec2(x, y));
+    }
+    if sum == 0 { (0, [0, 0, i.width(), i.height()]) } else { (sum, [lo.x, lo.y, hi.x - lo.x + 1, hi.y - lo.y + 1]) }
+}
+
+/// Cuts out a region with some air around it, in the shape of the wanted picture.
+fn zoom(i: &RgbaImage, b: [u32; 4], size: UVec2) -> RgbaImage {
+    let shape = size.x as f32 / size.y as f32;
+    let (cx, cy) = (b[0] as f32 + b[2] as f32 * 0.5, b[1] as f32 + b[3] as f32 * 0.5);
+    let h = (b[3] as f32 * 1.35).max(b[2] as f32 * 1.35 / shape).clamp(i.height() as f32 * 0.3, i.height() as f32);
+    let w = (h * shape).min(i.width() as f32);
+    let x = (cx - w * 0.5).clamp(0.0, i.width() as f32 - w);
+    let y = (cy - h * 0.5).clamp(0.0, i.height() as f32 - h);
+    let cut = image::imageops::crop_imm(i, x as u32, y as u32, w as u32, h as u32).to_image();
+    image::imageops::resize(&cut, size.x, size.y, image::imageops::FilterType::Triangle)
 }
 
 fn vec3s(v: Vec3) -> String {

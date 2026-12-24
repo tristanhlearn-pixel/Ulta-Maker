@@ -158,6 +158,20 @@ fn mistakes_are_explained() {
     assert!(t.contains("colour"), "{t}");
     let t = e.fails("world.post('p', {code = 'color = nope;'})");
     assert!(t.contains("nope"), "{t}");
+    // Shader mistakes name the author's own line, once, and say what to do.
+    let t = e.fails("world.material('m', {surface = [[let a = 1.0;\ns.albedo = vec3<f32>(nois3(c.wpos));]]})");
+    assert!(t.contains("surface line 2") && t.contains("Did you mean `noise3`") && t.lines().count() < 6, "{t}");
+    let t = e.fails("world.material('m', {uniforms = { tint = '#ff0000' }, surface = [[s.albedo = tint * 2;\ns.rough = tint;]]})");
+    assert!(t.contains("surface line"), "{t}");
+    let t = e.fails("world.fx({ rate = 5, look = [[color.a = smothstep(0.0, 1.0, t);]] }, {})");
+    assert!(t.contains("look line 1") && t.contains("smoothstep"), "{t}");
+    let t = e.fails("world.fx({ rate = 5, update = [[p.vel = 1.0;]] }, {})");
+    assert!(t.contains("update line 1"), "{t}");
+    let t = e.fails("world.texture('t', { code = [[s.height = 0.5\ns.rough = 1.0;]] }) world.material('m', { texture = 't' })");
+    assert!(t.contains("code line"), "{t}");
+    // A material's own values win over the engine's names.
+    e.ok("exec", json!({"code": "world.material('m', { uniforms = { origin = vec3(0,0,0), color = '#ff0000', time = 2 }, vertex = 'p += origin;', surface = [[s.albedo = color * time;]] }) world.spawn({ name = 'm', model = geo.box(1, 1, 1), material = 'm' })"}));
+    e.ok("look", json!({"size": [64, 36]}));
     // Files outside the project are out of reach.
     assert!(e.fails("world.texture('t', {albedo = '../../../etc/passwd'})").contains("inside the game folder"));
     assert!(e.fails("require('../../secrets')").contains("not a valid name"));

@@ -665,10 +665,10 @@ pub fn load(w: &mut World, lua: &Lua, name: &str, def: LuaTable) -> LuaResult<()
     let view = o.f("view", 4000.0)?.clamp(cells as f32 * detail, 60_000.0);
     let user = uniforms(o.get("uniforms")?, &what, 16)?;
     let d = decl(&user);
-    let functions = o.text("functions")?;
-    let height = o.s("height")?.unwrap_or_default();
+    let functions = gpu::own("functions", &o.text("functions")?);
+    let height = gpu::own("height", &o.s("height")?.unwrap_or_default());
     let user_v: Vec<Vec4> = user.iter().map(|u| u.1).collect();
-    let check = |src: &str, part: &str| gpu::validate(src).map_err(|e| LuaError::runtime(format!("{what}: shader error in {part}\n{e}")));
+    let check = |src: &str, part: &str| gpu::validate(src).map_err(|e| LuaError::runtime(format!("{what}: shader error in {part}, {e}")));
 
     // A baked map gives large forms something noise cannot: rivers, fans and ridgelines.
     let (mut map, mut res) = (vec![[0f32; 2]], 0u32);
@@ -687,7 +687,7 @@ pub fn load(w: &mut World, lua: &Lua, name: &str, def: LuaTable) -> LuaResult<()
             }
             None => {
                 let Some(code) = mo.s("height")? else { return err(format!("{what} map: give `height` code or an `image`")) };
-                let src = source(&functions, &d, &code);
+                let src = source(&functions, &d, &gpu::own("height", &code));
                 check(&src, "map.height")?;
                 let step = size / res as f32;
                 // One big tile; rows are padded to four samples, so keep the side a multiple of four.
@@ -751,8 +751,8 @@ pub fn load(w: &mut World, lua: &Lua, name: &str, def: LuaTable) -> LuaResult<()
         all.extend(su.into_iter().filter(|u| !user.iter().any(|v| v.0 == u.0)));
         if all.len() > 16 { return err(format!("{sw}: too many uniforms together with the terrain's")); }
         let rule = so.text("rule")?;
-        let ssrc = source(&functions, &d, &height).replace("//@SCATTER", &include_str!("shaders/scatter.wgsl").replace("//@UNIFORMS", &decl(&all)).replace("//@RULE", &rule));
-        gpu::validate(&ssrc).map_err(|e| LuaError::runtime(format!("{sw}: shader error in rule\n{e}")))?;
+        let ssrc = source(&functions, &d, &height).replace("//@SCATTER", &include_str!("shaders/scatter.wgsl").replace("//@UNIFORMS", &decl(&all)).replace("//@RULE", &gpu::own("rule", &rule)));
+        gpu::validate(&ssrc).map_err(|e| LuaError::runtime(format!("{sw}: shader error in {e}")))?;
         let count = ((density * cell * cell).round() as u32).max(1);
         let sc = match so.get::<LuaValue>("scale")? { None => vec2(0.85, 1.2), Some(v) => match v.as_number().or(v.as_integer().map(|i| i as f64)) { Some(n) => Vec2::splat(n as f32), None => V2::from_lua(v, lua)?.0 } };
         layers.push(Layer { model, id, count, radius, cell, scale: sc, align: so.f("align", 0.0)?, sink: so.f("sink", 0.02)?, collide: so.flag("collide", false)?, shadows: so.flag("shadows", true)?, src: Arc::new(ssrc), user: all.iter().map(|u| u.1).collect(), seed: so.u("seed", i as u32 + 1)? });

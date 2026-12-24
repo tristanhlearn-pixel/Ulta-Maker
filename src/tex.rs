@@ -82,9 +82,7 @@ fn texture(uv: vec2<f32>, px: vec2<f32>) -> Tex {{
     var s: Tex;
     s.albedo = vec3<f32>(0.5); s.alpha = 1.0; s.height = 0.5; s.rough = 0.8; s.metal = 0.0; s.ao = 1.0;
 {}    {{
-// ---- texture code ----
 {}
-// ---- end ----
     }}
     return s;
 }}
@@ -98,9 +96,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     out[id.x + id.y * G.size.x] = vec4<u32>(pack4x8unorm(vec4<f32>(to_srgb(s.albedo), s.alpha)), pack4x8unorm(vec4<f32>(s.ao, s.rough, s.metal, 1.0)), pack4x8unorm(vec4<f32>(to_srgb(s.emissive), 1.0)), bitcast<u32>(s.height));
 }}
 ",
-        spec.functions,
+        crate::gpu::own("functions", &spec.functions),
         uniform_lines(&spec.uniforms),
-        spec.code
+        crate::gpu::own("code", &spec.code)
     )
 }
 

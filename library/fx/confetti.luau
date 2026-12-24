@@ -1,0 +1,2 @@
+-- Confetti for a win.
+return { burst = 150, life = { 2.5, 4.5 }, speed = { 4, 9 }, spread = 32, gravity = 3.4, drag = 1.6, size = { 0.04, 0.07 }, spin = { -400, 400 }, sprite = "none", blend = "alpha", lit = true, turbulence = { strength = 1.6, scale = 0.8 }, collide = true, bounce = 0.1, look = [[ let f = abs(sin(time * 7.0 + seed * 60.0)); color = vec4<f32>(hsv(fract(seed * 7.0), 0.75, 0.95) * (0.55 + 0.45 * f), step(abs(q.x), 0.9) * step(abs(q.y), 0.25 + 0.6 * f) * smoothstep(1.0, 0.9, t)); ]] }

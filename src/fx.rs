@@ -259,10 +259,14 @@ pub fn parse(w: &mut World, lua: &Lua, what: &str, t: LuaTable) -> LuaResult<Arc
     let mut user = [Vec4::ZERO; 16];
     users.iter().enumerate().for_each(|(i, u)| user[i] = u.1);
     let decl = |base: &str| -> String { users.iter().enumerate().map(|(i, u)| format!("    let {} = {base}.user[{i}]{};\n", u.0, swizzle(u.2))).collect() };
-    let functions = o.text("functions")?;
-    let sim_src = include_str!("shaders/fx_sim.wgsl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &functions).replace("//@UNIFORMS", &decl("E")).replace("//@INIT", &o.text("init")?).replace("//@UPDATE", &o.text("update")?);
-    crate::gpu::validate(&sim_src).map_err(|e| LuaError::runtime(format!("{what}: shader error in init/update\n{e}")))?;
+    let functions = crate::gpu::own("functions", &o.text("functions")?);
+    let sim_src = include_str!("shaders/fx_sim.wgsl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &functions).replace("//@UNIFORMS", &decl("E")).replace("//@INIT", &crate::gpu::own("init", &o.text("init")?)).replace("//@UPDATE", &crate::gpu::own("update", &o.text("update")?));
+    crate::gpu::validate(&sim_src).map_err(|e| LuaError::runtime(format!("{what}: shader error in {e}")))?;
     let draw_src = include_str!("shaders/fx_draw.wesl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &functions).replace("//@UNIFORMS", &decl("L")).replace("//@LOOK", &o.text("look")?);
+    let look_code = o.text("look")?;
+    if !look_code.trim().is_empty() && !look_code.contains("::") {
+        crate::gpu::validate(&format!("{NOISE}\nstruct Look {{ user: array<vec4<f32>, 16> }};\nvar<private> L: Look;\n{functions}\nfn look(t: f32, seed: f32, time: f32, uv: vec2<f32>, q: vec2<f32>, custom: vec4<f32>) -> vec4<f32> {{\nvar color = vec4<f32>(1.0); var emissive = vec3<f32>(0.0); var normal = vec3<f32>(0.0, 1.0, 0.0);\n{}{{\n{}}}\nreturn color + vec4<f32>(emissive + normal, 0.0);\n}}\n@fragment fn main() -> @location(0) vec4<f32> {{ return look(0.5, 0.5, 0.5, vec2<f32>(0.5), vec2<f32>(0.5), vec4<f32>(0.5)); }}", decl("L"), crate::gpu::own("look", &look_code))).map_err(|e| LuaError::runtime(format!("{what}: shader error in {e}")))?;
+    }
 
     let solid = match o.get::<LuaValue>("mesh")? {
         None => None,

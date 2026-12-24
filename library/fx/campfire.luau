@@ -1,0 +1,6 @@
+-- Campfire: flames, embers, smoke and a flickering light. A shorter, wider `fire`.
+return { layers = {
+	{ rate = 46, life = { 0.4, 0.85 }, shape = { type = "disc", radius = 0.32 }, speed = { 0.7, 1.4 }, gravity = vec3(0, 1.4, 0), size = { 0.35, 0.65 }, scale = { { 0, 0.5 }, { 0.3, 1 }, { 1, 0.2 } }, sprite = "flame", orient = "upright", randomRotation = false, blend = "add", color = { { 0, "#ffeeb8" }, { 0.35, "#ff9a30" }, { 1, "#b3260a" } }, glow = 2.4, alpha = { { 0, 0 }, { 0.15, 0.75 }, { 1, 0 } }, turbulence = { strength = 1.2, scale = 0.6 } },
+	{ rate = 7, life = { 1.4, 3 }, shape = { type = "disc", radius = 0.25 }, speed = { 0.8, 2 }, gravity = vec3(0, 0.8, 0), size = { 0.012, 0.028 }, sprite = "disc", blend = "add", color = "#ff9a40", glow = 9, turbulence = { strength = 5, scale = 0.6 }, alpha = { { 0, 1 }, { 0.8, 1 }, { 1, 0 } } },
+	{ rate = 5, life = { 2.5, 4 }, shape = { type = "disc", radius = 0.2 }, speed = { 0.9, 1.3 }, size = { 0.4, 0.7 }, scale = { 0.6, 3 }, spin = { -20, 20 }, sprite = "smoke", color = "#4a4642", alpha = { { 0, 0 }, { 0.3, 0.16 }, { 1, 0 } }, turbulence = { strength = 0.8, scale = 1.4 } },
+}, light = { color = "#ff8c3a", intensity = 2.2, range = 12 } }

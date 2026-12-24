@@ -169,8 +169,8 @@ fn deform(p0: vec3<f32>, n0: ptr<function, vec3<f32>>, lp: vec3<f32>, origin: ve
     var mask = *mask_io;
     let U = params();
     if U.emissive.w != 0.0 { p = wind_sway(p, origin, time, U.emissive.w); }
-    //@USER_VERTEX
     {
+        //@USER_VERTEX
         //@VERTEX
     }
     *n0 = n;
@@ -340,8 +340,8 @@ fn eval_surface(c: Ctx) -> Surf {
     s.ao *= c.ao;
     let time = c.time;
     let uv = c.uv;
-    //@USER_SURFACE
     {
+        //@USER_SURFACE
         //@SURFACE
     }
     s.rough = clamp(s.rough, 0.03, 1.0);
@@ -476,8 +476,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     {
         let U = params();
         let time = c.time;
-        //@USER_LIGHT
         {
+            //@USER_LIGHT
             //@LIGHT
         }
     }

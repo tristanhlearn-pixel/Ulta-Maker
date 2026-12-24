@@ -272,6 +272,7 @@ pub fn material_spec(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Ma
         functions: o.text("functions")?,
     };
     o.finish()?;
+    mat::check(&s).map_err(|e| LuaError::runtime(format!("{what}: shader error in {e}")))?;
     Ok(s)
 }
 

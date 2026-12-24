@@ -1014,7 +1014,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             if tex.len() > crate::post::MAX_TEXTURES { return err(format!("{what}: at most {} textures", crate::post::MAX_TEXTURES)); }
         }
         o.finish()?;
-        crate::post::set(w, &name, hdr, order, &code, &functions, u, tex).map_err(|e| LuaError::runtime(format!("{what}: shader error\n{e}")))
+        crate::post::set(w, &name, hdr, order, &code, &functions, u, tex).map_err(|e| LuaError::runtime(format!("{what}: shader error in {e}")))
     }));
     f!("postSet", |lua, (name, k, v): (String, String, LuaValue)| with(|w| {
         let v = uniform(&v, lua)?.0;
