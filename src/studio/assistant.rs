@@ -92,6 +92,34 @@ fn describe(name: &str, input: &Value) -> String {
     format!("{short} {what}").trim().into()
 }
 
+/// The little Markdown that agents write: bold, code, headings and lists.
+fn rich(text: &str) -> egui::text::LayoutJob {
+    use egui::{Color32, FontId, TextFormat};
+    let mut job = egui::text::LayoutJob::default();
+    let plain = Color32::from_gray(214);
+    let mut fence = false;
+    for (n, line) in text.lines().enumerate() {
+        if n > 0 { job.append("\n", 0.0, TextFormat::default()); }
+        if line.trim_start().starts_with("```") { fence = !fence; continue; }
+        if fence { job.append(line, 0.0, TextFormat::simple(FontId::monospace(12.5), theme::ACCENT)); continue; }
+        let body = line.trim_start();
+        let pad = (line.len() - body.len()) as f32 * 4.0;
+        let (body, head) = match body.trim_start_matches('#') { b if b.len() < body.len() && b.starts_with(' ') => (b.trim(), true), _ => (body, false) };
+        let (body, pad) = match body.strip_prefix("- ").or(body.strip_prefix("* ")) { Some(b) => { job.append("\u{2022}  ", pad + 6.0, TextFormat::simple(FontId::proportional(14.0), theme::DIM)); (b, 0.0) } None => (body, pad) };
+        let mut lead = pad;
+        for (i, code) in body.split('`').enumerate() {
+            // Marks inside code are part of the code.
+            if i % 2 == 1 { job.append(code, lead, TextFormat::simple(FontId::monospace(12.5), theme::ACCENT)); lead = 0.0; continue; }
+            for (k, part) in code.split("**").enumerate() {
+                if part.is_empty() { continue; }
+                job.append(part, lead, TextFormat::simple(FontId::proportional(14.0), if head || k % 2 == 1 { Color32::WHITE } else { plain }));
+                lead = 0.0;
+            }
+        }
+    }
+    job
+}
+
 impl Assistant {
     pub fn new() -> Self {
         let found = [find("claude"), find("codex")];
@@ -183,7 +211,7 @@ impl Assistant {
             for l in &self.lines {
                 match l {
                     Line::You(t) => { ui.add_space(6.0); ui.label(RichText::new(t).color(theme::ACCENT)); }
-                    Line::Said(t) => { ui.label(t); }
+                    Line::Said(t) => { ui.label(rich(t)); }
                     Line::Did(t) => { ui.label(RichText::new(format!("   {t}")).color(theme::DIM).small()); }
                     Line::Problem(t) => { ui.label(RichText::new(t).color(theme::BAD)); }
                 }

@@ -158,16 +158,14 @@ pub fn world_tf(world: &World, mut e: Entity) -> bevy::math::Affine3A {
 
 /// Adds a model's meshes under `root`. Returns nothing; nodes become named child entities.
 pub fn attach_model(world: &mut World, lua: &Lua, root: Entity, id: &str, m: &Arc<assets::Model>, swap: Option<&LuaValue>, shadows: bool, cull: Option<f32>) -> LuaResult<()> {
+    let slots: Vec<String> = m.nodes.iter().flat_map(|n| &n.parts).map(|p| p.mat.clone()).collect();
+    let swap = assets::swap(world, swap, &slots)?;
     let old: Vec<Entity> = world.get::<Children>(root).map(|c| c.iter().filter(|e| world.get::<Visual>(*e).is_some()).collect()).unwrap_or_default();
     old.into_iter().for_each(|e| { world.despawn(e); });
     world.entity_mut(root).remove::<(Mesh3d, MeshMaterial3d<SolidMat>, MeshMaterial3d<WarpMat>, SkinnedMesh, VisibilityRange, Animator)>();
     let scale = world.get::<Transform>(root).map_or(1.0, |t| t.scale.max_element());
     let resolve = |world: &mut World, slot: &str| -> LuaResult<(Mat, String)> {
-        let id = match swap {
-            Some(LuaValue::String(s)) => s.to_string_lossy(),
-            Some(LuaValue::Table(t)) => t.get::<Option<String>>(slot)?.unwrap_or(slot.into()),
-            _ => slot.into(),
-        };
+        let id = swap.of(slot);
         Ok((assets::material(world, lua, &id)?, id))
     };
     // Joints first, so skinned parts can refer to them.
@@ -685,10 +683,12 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     f!("modelGeo", |lua, (id, params): (String, Option<LuaTable>)| with(|w| Ok(super::geo_api::G((*assets::model(w, lua, &id, params)?.geo).clone()))));
     f!("setMaterial", |lua, (i, m): (f64, LuaValue)| with(|w| {
         let e = ent(w, i)?;
+        let slots: Vec<String> = parts(w, e).into_iter().filter_map(|p| w.get::<Slot>(p).map(|s| s.0.clone())).collect();
+        let swap = assets::swap(w, Some(&m), &slots)?;
         w.entity_mut(e).remove::<Unique>();
         for p in parts(w, e) {
             let slot = w.get::<Slot>(p).map(|s| s.0.clone()).unwrap_or_default();
-            let id = match &m { LuaValue::String(s) => s.to_string_lossy(), LuaValue::Table(t) => t.get::<Option<String>>(slot.as_str())?.unwrap_or(slot), LuaValue::Nil => slot, v => return err(format!("setMaterial takes a name or {{slot = name}}, got {}", describe(v))) };
+            let id = swap.of(&slot);
             let mat = assets::material(w, lua, &id)?;
             let mut x = w.entity_mut(p);
             x.remove::<(MeshMaterial3d<SolidMat>, MeshMaterial3d<WarpMat>)>();

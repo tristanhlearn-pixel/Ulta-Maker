@@ -2,7 +2,7 @@
 name: Build
 on:
   push:
-    paths: ["src/**", "crates/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "build.rs", "library/**", "templates/**", ".github/workflows/build.yml"]
+    paths: ["src/**", "crates/**", "Cargo.toml", "Cargo.lock", "build.rs", "library/**", "templates/**", ".github/workflows/build.yml"]
   workflow_dispatch:
 concurrency:
   group: build-${{ github.ref }}
@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - if: matrix.name == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y clang mold libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libdbus-1-dev libfontconfig-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libdbus-1-dev libfontconfig-dev
       - run: rustup update stable && rustup default stable
       - uses: actions/cache@v4
         with:
@@ -63,11 +63,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: "player-${{ matrix.name }}", path: bin }
       - if: matrix.name == 'linux'
-        run: |
-          sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libasound2t64 libwayland-client0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 gdb
-          # If the program dies on the software renderer, say where.
-          chmod +x bin/ultra; mkdir probe
-          bin/ultra --root "$PWD/probe" look sandbox '{"scene":"main","size":[320,180]}' || gdb -q -batch -ex 'handle SIGPIPE nostop' -ex run -ex 'bt 25' -ex 'x/6i $pc' -ex 'info registers' -ex 'info sharedlibrary' --args bin/ultra --root "$PWD/probe" look sandbox '{"scene":"main","size":[320,180]}' 2>&1 | grep -v ALSA | tail -150
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libasound2t64 libwayland-client0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3
       - run: bash .github/try.sh "$PWD/bin/${{ matrix.file }}"
 
   # Mac machines are scarce, so one does everything: both kinds of processor, the try-out, and the
@@ -129,7 +125,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/download-artifact@v4

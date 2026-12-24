@@ -8,6 +8,7 @@ mod camera;
 mod edits;
 mod hub;
 mod link;
+mod modeler;
 mod panels;
 mod theme;
 mod worker;
@@ -78,6 +79,9 @@ pub struct Studio {
     playing: bool,
     /// The editing camera is in charge, not the game's.
     fly: bool,
+    /// Hidden while the user looks around: what the player holds before the camera.
+    tucked: Vec<Entity>,
+    before_play: Option<Transform>,
     selected: Option<Entity>,
     before: Option<Transform>,
     about: Value,
@@ -102,8 +106,11 @@ pub struct Studio {
     /// 0 is the scene; tab n is `tabs[n - 1]`.
     tab: usize,
     thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    /// Pictures of things that have changed, shown until the new ones are drawn.
+    old_thumbs: HashMap<String, egui::TextureHandle>,
     worker: worker::Worker,
     assistant: assistant::Assistant,
+    modeler: Option<modeler::Modeler>,
     // Dialogs
     exporting: Option<Exporting>,
     new_game: Option<NewGame>,
@@ -201,6 +208,14 @@ pub enum Act {
     /// Moves the selection down onto what is below it.
     Ground,
     Continue,
+    /// Opens a model where it was made: the modelling view or its file.
+    OpenModel(String),
+    /// Opens a model in the modelling view.
+    Model(String),
+    /// Makes a new shape, puts it in the scene and opens it.
+    NewShape,
+    /// Closes the modelling view, keeping the work or not.
+    Shaped(bool),
     /// Drops unsaved changes.
     Forget,
 }
@@ -215,9 +230,9 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
         ("bloom", "Bloom", 0.12, 0.0, 1.0), ("contrast", "Contrast", 1.12, 0.5, 2.0), ("saturation", "Saturation", 1.08, 0.0, 2.0), ("temperature", "Temperature", 0.0, -1.0, 1.0), ("vignette", "Vignette", 0.0, 0.0, 1.0), ("grain", "Grain", 0.0, 0.0, 0.2), ("chroma", "Colour fringe", 0.0, 0.0, 1.0),
     ];
     app.insert_resource(Studio {
-        root: root.into(), page: Page::Hub, games: hub::cards(root), game: None, scene, scenes: vec![], playing: false, fly: true, selected: None, before: None, about: Value::Null, filter: String::new(), bottom: Bottom::Assets, show_ui: true,
+        root: root.into(), page: Page::Hub, games: hub::cards(root), game: None, scene, scenes: vec![], playing: false, fly: true, tucked: vec![], before_play: None, selected: None, before: None, about: Value::Null, filter: String::new(), bottom: Bottom::Assets, show_ui: true,
         code: String::new(), history: vec![], back: 0, log: vec![], unread: 0, edits: Edits::default(), saved: Edits::default(), undo: vec![], redo: vec![], env,
-        assets: Default::default(), tabs: vec![], tab: 0, thumbs: HashMap::new(), worker: worker::Worker::new(root), assistant: assistant::Assistant::new(), exporting: None, new_game: None, new_asset: None, leave: None, toast: None,
+        assets: Default::default(), tabs: vec![], tab: 0, thumbs: HashMap::new(), old_thumbs: HashMap::new(), worker: worker::Worker::new(root), assistant: assistant::Assistant::new(), modeler: None, exporting: None, new_game: None, new_asset: None, leave: None, toast: None,
         over_view: false, dragging: false, quit: false, pivot_dist: 10.0, fly_speed: 8.0, frame: None, view: egui::Rect::NOTHING, blocked: false, typing: false, held: false, picture: None, next: None, newest: None, checked: Instant::now(), frame_ms: 16.0, styled: false,
     });
     app.add_plugins((EguiPlugin::default(), TransformGizmoPlugin));
@@ -238,7 +253,7 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
         app.add_systems(Last, move |w: &mut World, mut n: Local<u32>| { *n += 1; if *n == 5 { act(w, Act::Open(g.clone())); } });
     }
     app.add_systems(EguiPrimaryContextPass, draw);
-    app.add_systems(Update, (quitting, keys, camera::fly, pick, link::serve, watch, record, assets::collect).chain());
+    app.add_systems(Update, (quitting, keys, hands, camera::fly, modeler::run, modeler::lines, pick, link::serve, watch, record, assets::collect).chain());
     app.init_resource::<RealInput>().init_schedule(CursorBack);
     app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_after(PostUpdate, CursorBack);
     app.add_systems(CursorBack, (cursor_out, view_setup).chain());
@@ -292,7 +307,7 @@ fn pause(world: &mut World, on: bool) {
 }
 
 pub(crate) fn release_mouse(world: &mut World) {
-    for mut c in world.query_filtered::<&mut CursorOptions, With<PrimaryWindow>>().iter_mut(world) { c.grab_mode = CursorGrabMode::None; c.visible = true; }
+    for mut c in world.query_filtered::<&mut CursorOptions, With<PrimaryWindow>>().iter_mut(world) { if c.grab_mode != CursorGrabMode::None || !c.visible { c.grab_mode = CursorGrabMode::None; c.visible = true; } }
 }
 
 fn exec(world: &mut World, code: &str) -> Result<String, String> {
@@ -306,6 +321,7 @@ fn act(world: &mut World, a: Act) {
             let first = {
                 let mut s = world.resource_mut::<Studio>();
                 let list = crate::agent::scenes(&s.root, &g);
+                if !s.games.iter().any(|c| c.name == g) { s.games = hub::cards(&s.root); }
                 let want = s.scene.take().filter(|c| list.contains(c));
                 s.scenes = list;
                 s.page = Page::Edit;
@@ -313,6 +329,7 @@ fn act(world: &mut World, a: Act) {
                 s.tabs.clear();
                 s.tab = 0;
                 s.thumbs.retain(|k, _| k.starts_with("game "));
+                s.old_thumbs.clear();
                 s.assets.stale = true;
                 want
             };
@@ -396,7 +413,11 @@ fn act(world: &mut World, a: Act) {
         Act::Play => {
             // A game always starts from the beginning, with the hand edits in it.
             let fresh = !world.resource::<Studio>().playing;
-            if fresh { let c = world.resource::<Studio>().scene.clone(); load(world, c, true); }
+            if fresh {
+                let from = world.query_filtered::<&Transform, With<MainCamera>>().single(world).ok().copied();
+                let c = { let mut s = world.resource_mut::<Studio>(); s.before_play = from; s.scene.clone() };
+                load(world, c, true);
+            }
             let mut s = world.resource_mut::<Studio>();
             (s.playing, s.fly, s.tab) = (true, false, 0);
             select(world, None);
@@ -406,7 +427,9 @@ fn act(world: &mut World, a: Act) {
         Act::Stop => {
             { let mut s = world.resource_mut::<Studio>(); s.playing = false; s.fly = true; }
             release_mouse(world);
-            let c = world.resource::<Studio>().scene.clone();
+            let (c, from) = { let mut s = world.resource_mut::<Studio>(); (s.scene.clone(), s.before_play.take()) };
+            // Back to where the user was looking from.
+            if let Some(from) = from && let Ok(mut t) = world.query_filtered::<&mut Transform, With<MainCamera>>().single_mut(world) { *t = from; }
             load(world, c, true);
         }
         Act::Edit(id) => {
@@ -443,7 +466,52 @@ fn act(world: &mut World, a: Act) {
             let (_, hit) = below(world, e);
             match hit { Some(y) => act(world, Act::Move(e, Transform { translation: t.translation + Vec3::Y * y, ..t })), None => world.resource_mut::<Studio>().toast("There is nothing below it", false) }
         }
-        Act::Continue => { let mut s = world.resource_mut::<Studio>(); s.fly = false; s.tab = 0; select(world, None); pause(world, false); }
+        Act::Model(name) => {
+            let (file, own) = { let s = world.resource::<Studio>(); (s.root.join("games").join(s.game.clone().unwrap_or_default()).join("models").join(format!("{name}.luau")), s.playing) };
+            if own { act(world, Act::Stop); }
+            match modeler::Modeler::open(&name, file) {
+                Ok(m) => {
+                    write_edits(world);
+                    select(world, None);
+                    { let mut s = world.resource_mut::<Studio>(); s.modeler = Some(m); s.tab = 0; }
+                    modeler::stage(world);
+                }
+                Err(e) => world.resource_mut::<Studio>().toast(e, false),
+            }
+        }
+        Act::OpenModel(name) => {
+            let ours = { let s = world.resource::<Studio>(); std::fs::read_to_string(s.root.join("games").join(s.game.clone().unwrap_or_default()).join("models").join(format!("{name}.luau"))).is_ok_and(|t| modeler::is_ours(&t)) };
+            act(world, if ours { Act::Model(name) } else { Act::Edit(format!("models/{name}")) });
+        }
+        Act::NewShape => {
+            let name = {
+                let mut s = world.resource_mut::<Studio>();
+                let Some(g) = s.game.clone() else { return };
+                let dir = s.root.join("games").join(&g).join("models");
+                let name = (1..).map(|i| format!("shape{i}")).find(|n| !dir.join(format!("{n}.luau")).exists()).unwrap();
+                if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(format!("{name}.luau")), modeler::starter())) { s.toast(format!("Could not write the model: {e}"), false); return; }
+                s.newest = crate::agent::newest_file(&s.root, &g);
+                s.assets.stale = true;
+                name
+            };
+            let p = ahead(world);
+            act(world, Act::Add(json!({"name": name, "model": name, "pos": edits::vec3(p)})));
+            act(world, Act::Model(name));
+        }
+        Act::Shaped(keep) => {
+            if keep && let Some(Err(e)) = world.resource_mut::<Studio>().modeler.as_mut().map(|m| m.save()) { world.resource_mut::<Studio>().toast(e, false); return; }
+            modeler::leave(world);
+            let c = { let mut s = world.resource_mut::<Studio>(); s.newest = s.game.clone().and_then(|g| crate::agent::newest_file(&s.root, &g)); s.assets.stale = true; assets::outdate(&mut s); for t in &mut s.tabs { t.reread(); } s.scene.clone() };
+            load(world, c, true);
+        }
+        Act::Continue => {
+            let mut s = world.resource_mut::<Studio>();
+            s.fly = false;
+            s.tab = 0;
+            select(world, None);
+            let _ = exec(world, "if input._grabbed then input.grab(true) end return nil");
+            pause(world, false);
+        }
         Act::Forget => { let mut s = world.resource_mut::<Studio>(); s.edits = s.saved.clone(); s.tabs.clear(); s.tab = 0; }
     }
 }
@@ -598,10 +666,10 @@ fn describe(world: &mut World) {
 
 /// Loads a scene. `keep` continues with the present hand edits instead of those on disk.
 fn load(world: &mut World, scene: Option<String>, keep: bool) {
-    let was = if keep { key_of(world) } else { String::new() };
+    let same = world.resource::<Studio>().scene == scene && scene.is_some();
+    let was = if keep || same { key_of(world) } else { String::new() };
     select(world, None);
     let Some(game) = world.resource::<Studio>().game.clone() else { return };
-    let same = world.resource::<Studio>().scene == scene && scene.is_some();
     if keep { write_edits(world); }
     let view = world.query_filtered::<&Transform, With<MainCamera>>().single(world).ok().copied();
     if let Err(e) = script::load_game(world, &game, scene.as_deref()) {
@@ -628,16 +696,34 @@ fn load(world: &mut World, scene: Option<String>, keep: bool) {
     if !was.is_empty() && let Ok(v) = value(world, &format!("for _, e in world.all() do if rawget(e, \"_key\") == {} then return e.id end end return nil", edits::quote(&was))) && let Some(id) = v.as_f64() { select(world, Entity::try_from_bits(id as u64)); }
 }
 
+/// The player's weapon stays out of the picture while the camera is the user's.
+fn hands(world: &mut World) {
+    let s = world.resource::<Studio>();
+    // Scripts may ask for the mouse while a scene is loaded; it is theirs only during play.
+    if s.page != Page::Edit || s.fly { release_mouse(world); }
+    let s = world.resource::<Studio>();
+    if s.page != Page::Edit { return; }
+    if s.fly {
+        for e in crate::agent::in_hand(world) { world.entity_mut(e).insert(Visibility::Hidden); world.resource_mut::<Studio>().tucked.push(e); }
+    } else if !s.tucked.is_empty() {
+        for e in std::mem::take(&mut world.resource_mut::<Studio>().tucked) { if let Ok(mut e) = world.get_entity_mut(e) { e.insert(Visibility::Inherited); } }
+    }
+}
+
 /// First look at a scene: the game's own camera if it has placed one, else everything at once.
 fn frame_all(world: &mut World) {
     let moved = world.query_filtered::<&Transform, With<MainCamera>>().single(world).is_ok_and(|t| t.translation.distance(vec3(0.0, 2.0, 8.0)) > 0.1);
     if moved { world.resource_mut::<Studio>().pivot_dist = 8.0; return; }
-    let list: Vec<Entity> = world.query_filtered::<Entity, (With<ModelRef>, With<Owned>)>().iter(world).collect();
+    let list: Vec<Entity> = world.query_filtered::<Entity, (With<ModelRef>, With<Owned>)>().iter(world).filter(|e| !world.resource::<Studio>().tucked.contains(e)).collect();
+    let mut all: Vec<(Vec3, f32)> = list.into_iter().map(|e| bounds(world, e)).collect();
+    all.sort_by(|a, b| a.1.total_cmp(&b.1));
+    // Grounds, walls and skies are far larger than what stands among them, and say little about it.
+    let usual = all.get(all.len() / 2).map_or(0.0, |x| x.1);
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-    for e in list { let (c, r) = bounds(world, e); if r < 60.0 { lo = lo.min(c - r); hi = hi.max(c + r); } }
+    for (c, r) in all { if r < (usual * 6.0).min(60.0) { lo = lo.min(c - r); hi = hi.max(c + r); } }
     if lo.x > hi.x { return; }
     if let Ok(mut t) = world.query_filtered::<&mut Transform, With<MainCamera>>().single_mut(world) { t.rotation = Quat::from_euler(EulerRot::YXZ, 0.6, -0.42, 0.0); }
-    world.resource_mut::<Studio>().frame = Some(((lo + hi) * 0.5, (hi - lo).length() * 0.36));
+    world.resource_mut::<Studio>().frame = Some(((lo + hi) * 0.5, (hi - lo).length() * 0.3));
 }
 
 /// Brings the scene in line after undo or redo. Moves are applied directly; anything else reloads.
@@ -701,6 +787,7 @@ fn keys(world: &mut World) {
     if world.resource::<Studio>().page != Page::Edit { return; }
     let typing = world.resource::<Studio>().typing;
     if world.resource::<Studio>().blocked { return; }
+    if world.resource::<Studio>().modeler.is_some() { return model_keys(world); }
     let k = world.resource::<RealInput>().keys.clone();
     let look = world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Right);
     // A quick chord can begin and end within one slow frame.
@@ -730,11 +817,28 @@ fn keys(world: &mut World) {
     for x in a { act(world, x); }
 }
 
+fn model_keys(world: &mut World) {
+    let k = world.resource::<RealInput>().keys.clone();
+    let held = |l: &[KeyCode]| l.iter().any(|c| k.pressed(*c) || k.just_pressed(*c));
+    let ctrl = held(&[KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let shift = held(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let mut s = world.resource_mut::<Studio>();
+    if s.typing || !ctrl { return; }
+    let Some(m) = &mut s.modeler else { return };
+    if k.just_pressed(KeyCode::KeyZ) { m.undo(shift); }
+    if k.just_pressed(KeyCode::KeyY) { m.undo(true); }
+    if k.just_pressed(KeyCode::KeyS) {
+        let r = m.save();
+        s.newest = s.game.clone().and_then(|g| crate::agent::newest_file(&s.root, &g));
+        match r { Ok(()) => s.toast("Saved", true), Err(e) => s.toast(e, false) }
+    }
+}
+
 /// A click in the view selects what is under the pointer, tested against the models' own triangles.
 fn pick(world: &mut World) {
     let s = world.resource::<Studio>();
     let alt = world.resource::<ButtonInput<KeyCode>>().any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-    if s.page != Page::Edit || !s.fly || s.tab != 0 || !s.over_view || alt || !world.resource::<ButtonInput<MouseButton>>().just_pressed(MouseButton::Left) { return; }
+    if s.page != Page::Edit || !s.fly || s.tab != 0 || !s.over_view || s.modeler.is_some() || alt || !world.resource::<ButtonInput<MouseButton>>().just_pressed(MouseButton::Left) { return; }
     let selected = s.selected;
     // The press was meant for a handle.
     if world.resource::<bevy::gizmos::transform_gizmo::TransformGizmoState>().hovered_axis.is_some() { return; }
@@ -773,9 +877,11 @@ fn watch(world: &mut World) {
     let n = crate::agent::newest_file(&s.root, &g);
     if n == s.newest { return; }
     s.newest = n;
+    // The scene waits while a model is open; the model follows its own file.
+    if let Some(m) = &mut s.modeler { m.reread(); return; }
     s.scenes = crate::agent::scenes(&s.root, &g);
     s.assets.stale = true;
-    s.thumbs.retain(|k, _| k.starts_with("game "));
+    assets::outdate(&mut s);
     for t in &mut s.tabs { t.reread(); }
     for i in 0..s.tabs.len() { assets::preview(&mut s, i); }
     s.say("print", "files changed, scene reloaded".into());
@@ -857,7 +963,8 @@ fn cursor_in(mut s: ResMut<Studio>, mut keep: ResMut<RealInput>, mut win: Query<
     keep.keys = keys.clone();
     if s.page != Page::Edit { return; }
     // Keys pressed in a dialog or a text field are not meant for the game.
-    if s.blocked || s.typing { keys.reset_all(); }
+    keep.hidden = s.blocked || s.typing;
+    if keep.hidden { keys.reset_all(); }
     let Some(p) = keep.cursor else { return };
     let at = p - vec2(s.view.min.x, s.view.min.y);
     // Outside the scene there is no pointer, except while something is being dragged.
@@ -866,7 +973,9 @@ fn cursor_in(mut s: ResMut<Studio>, mut keep: ResMut<RealInput>, mut win: Query<
     w.bypass_change_detection().set_cursor_position(inside.then_some(at));
 }
 
-fn cursor_out(keep: Res<RealInput>, mut win: Query<&mut Window, With<PrimaryWindow>>) {
+fn cursor_out(mut keep: ResMut<RealInput>, mut win: Query<&mut Window, With<PrimaryWindow>>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    // Hidden for this frame only: what is held has to be known in the next one.
+    if std::mem::take(&mut keep.hidden) { *keys = keep.keys.clone(); }
     if let Ok(mut w) = win.single_mut() { w.bypass_change_detection().set_cursor_position(keep.cursor); }
 }
 
@@ -875,6 +984,7 @@ fn cursor_out(keep: Res<RealInput>, mut win: Query<&mut Window, With<PrimaryWind
 struct RealInput {
     cursor: Option<Vec2>,
     keys: ButtonInput<KeyCode>,
+    hidden: bool,
 }
 
 #[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]

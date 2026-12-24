@@ -7,6 +7,7 @@
 | `color`, `alpha`, `rough` (0.7), `metal` (0) | base look; with a texture they multiply it |
 | `texture`, `size` | texture name or inline definition; metres per repeat (1) |
 | `triplanar`, `untile`, `parallax` | project from three sides without UVs; 0..1 hides repetition; relief depth in metres |
+| `space` | `"world"`: patterns lie in the world, so walls side by side line up (default). `"object"`: they go where the object goes; use it for everything that moves or turns |
 | `normal`, `ao` | strengths (1) |
 | `emissive`, `glow` | light given off; 1 is white on screen, 3+ blooms |
 | `blend` | `opaque clip alpha add multiply premultiplied` |
@@ -19,7 +20,8 @@
 ## Shader code
 Code is WGSL statements placed inside the engine's shader, so lighting, shadows and fog still apply. Uniforms are available by name; `textures = { mask = "rust", bump = "rust:normal" }` adds samplers called `mask(uv)`.
 
-`surface` edits `s`: `albedo alpha normal rough metal emissive ao height reflectance clearcoat transmission subsurface unlit`. It reads `c`: `wpos wnormal uv color view dist ao edge front tag` and `time`.
+`surface` edits `s`: `albedo alpha normal rough metal emissive ao height reflectance clearcoat transmission subsurface unlit`. It reads `c`: `pos nrm wpos wnormal uv color view dist ao edge front tag` and `time`.
+`c.pos` is the place in the pattern in metres, following `space`: use it for noise, veins, grids and wear. `c.wpos` is always the place in the world: use it for distances to a point, height fog, a wave through the level.
 `vertex` moves `p` (world position) and `n`; it reads `lp` (local position), `origin`, `uv`, `color`, `time`.
 `light` edits the final `color: vec4<f32>` after lighting, for toon bands, rims or holograms; it reads `s` and `c`.
 `behind(c)` is the distance to whatever is seen through this surface: water depth, soft shields.
@@ -31,7 +33,7 @@ WGSL needs `let` for constants, `var` for variables, and floats with a decimal p
 return {
 	uniforms = { paint = "#b8412c", wearAt = 0.6 }, rough = 0.4,
 	surface = [[
-		let n = noise3(c.wpos * 9.0) * 0.5 + noise3(c.wpos * 31.0) * 0.25;
+		let n = noise3(c.pos * 9.0) * 0.5 + noise3(c.pos * 31.0) * 0.25;
 		let worn = smoothstep(wearAt, wearAt + 0.08, c.edge + n * 0.14);
 		s.albedo = mix(paint, vec3<f32>(0.55, 0.54, 0.52), worn);
 		s.metal = worn;
@@ -65,6 +67,8 @@ return { base = "lava", uniforms = { hot = "#7dff3a", crust = 0.35 } }
 ```lua run
 local pool = world.spawn({ name = "pool", model = geo.cylinder(2, 0.2), material = "acid_doc", set = { size = 0.6 } })
 pool:set("crust", 0.5)
+world.spawn({ model = geo.box(1, 1, 1), material = { base = "ice", rough = 0.1 }, pos = vec3(3, 0.5, 0) })   -- or written in place
+pool.material = "gold"                                             -- swapped later
 world.material("haze_doc", { fog = false, surface = [[ s.unlit = true; s.albedo = scene(c, vec2<f32>(noise3(c.wpos * 6.0 + time), 0.0) * 0.02, 0.0); ]] })
 ```
 

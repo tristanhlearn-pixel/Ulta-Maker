@@ -15,7 +15,7 @@ world.camera.rig = world.rigs.top(e, { distance = 18, angle = 60, yaw = 0, look 
 world.camera.rig = world.rigs.side(e, { distance = 14 })
 world.camera.rig = world.rigs.orbit(vec3(0, 1, 0), { distance = 9, speed = 15 })
 world.camera.rig = world.rigs.path({ { pos = vec3(0, 2, 9), look = vec3(0, 1, 0) }, { pos = vec3(9, 3, 0), look = vec3(0, 1, 0), time = 3 } }, function() end)
-world.camera.lens({ fov = 75 })          -- or ortho = 20 (metres tall)
+world.camera.fov = 75                    -- or world.camera.ortho = 20 (metres tall); near, far
 world.camera.shake(0.4)
 ```
 First and third rigs store `world.camera.yaw` and `.pitch`; turn movement with `quat(vec3(0, world.camera.yaw, 0)) * input.move()`. `world.camera.toScreen(p)` gives pixels or nil.

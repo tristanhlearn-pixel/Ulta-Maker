@@ -242,6 +242,7 @@ pub fn material_spec(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Ma
         ao: o.f("ao", 1.0)?,
         size: o.f("size", 1.0)?,
         triplanar: o.flag("triplanar", false)?,
+        own_space: match o.s("space")?.as_deref() { None | Some("world") => false, Some("object") => true, Some(k) => return err(unknown("space", k, ["world", "object"].into_iter())) },
         parallax: o.f("parallax", 0.0)?,
         untile: o.f("untile", 0.0)?,
         emissive: o.col("emissive", if maps.emissive.is_some() { Vec3::ONE } else { Vec3::ZERO })? * o.f("glow", 1.0)?,
@@ -317,6 +318,54 @@ pub fn material(world: &mut World, lua: &Lua, id: &str) -> LuaResult<Mat> {
     a.materials.insert(id.into(), m.clone());
     a.mat_specs.insert(id.into(), spec);
     Ok(m)
+}
+
+const MATERIAL_KEYS: &[&str] = &[
+    "base", "color", "alpha", "rough", "metal", "texture", "size", "triplanar", "space", "untile", "parallax", "normal", "ao", "emissive", "glow", "blend", "side", "wind", "clearcoat", "clearcoatRough",
+    "reflectance", "transmission", "thickness", "ior", "absorb", "absorbDistance", "subsurface", "anisotropy", "anisotropyAngle", "unlit", "fog", "depthBias", "uniforms", "textures", "vertex", "surface", "light", "functions", "average",
+];
+
+/// What stands in for a model's own materials.
+pub enum Swap {
+    Own,
+    All(String),
+    Each(HashMap<String, String>),
+}
+
+impl Swap {
+    pub fn of(&self, slot: &str) -> String {
+        match self { Swap::Own => slot.into(), Swap::All(s) => s.clone(), Swap::Each(m) => m.get(slot).cloned().unwrap_or(slot.into()) }
+    }
+}
+
+/// Reads the `material` of an entity: a name, a definition written in place, or one of those for each of
+/// the materials the model has (`slots`).
+pub fn swap(world: &mut World, v: Option<&LuaValue>, slots: &[String]) -> LuaResult<Swap> {
+    let mut one = |world: &mut World, v: &LuaValue| -> LuaResult<String> {
+        match v {
+            LuaValue::String(s) => Ok(s.to_string_lossy()),
+            LuaValue::Table(t) => {
+                let id = format!("in place {:x}", crate::gpu::hash(&params_key(&Some(t.clone()))?));
+                if !world.resource::<Assets_>().inline.contains_key(&id) {
+                    let s = material_spec(world, "material", t.clone())?;
+                    world.resource_mut::<Assets_>().inline.insert(id.clone(), s);
+                }
+                Ok(id)
+            }
+            v => err(format!("a material is a name, a colour like \"#8a8d90 rough=0.4\" or a table such as {{ base = \"lava\" }}, got {}", describe(v))),
+        }
+    };
+    let t = match v { None | Some(LuaValue::Nil) => return Ok(Swap::Own), Some(LuaValue::Table(t)) => t, Some(v) => return Ok(Swap::All(one(world, v)?)) };
+    let mut each = HashMap::new();
+    for p in t.pairs::<LuaValue, LuaValue>() {
+        let (k, x) = p?;
+        let LuaValue::String(k) = k else { return err("material: expected names as keys, as in { wood = \"lava\" }") };
+        let k = k.to_string_lossy();
+        if slots.contains(&k) { each.insert(k, one(world, &x)?); continue; }
+        if MATERIAL_KEYS.contains(&k.as_str()) { return Ok(Swap::All(one(world, v.unwrap())?)); }
+        return err(if slots.iter().all(|s| s.is_empty()) { format!("material: \"{k}\" is neither a key of a material nor a material of this model, which has no named ones") } else { unknown("material of this model", &k, slots.iter().map(String::as_str)) });
+    }
+    Ok(Swap::Each(each))
 }
 
 // ---------------------------------------------------------------- models

@@ -680,8 +680,15 @@ fn entity_bounds(w: &mut World, name: &str) -> Result<(Vec3, Vec3), String> {
     Ok(b)
 }
 
+/// What hangs on the game's camera and is showing, such as the weapon of a first-person game.
+pub fn in_hand(w: &mut World) -> Vec<Entity> {
+    let list: Vec<Entity> = w.query_filtered::<&Children, With<MainCamera>>().iter(w).flat_map(|c| c.iter()).collect();
+    list.into_iter().filter(|e| w.get::<Owned>(*e).is_some() && w.get::<Visibility>(*e).is_some_and(|v| *v != Visibility::Hidden)).collect()
+}
+
 fn hide_all(w: &mut World) -> Vec<Entity> {
-    let v: Vec<Entity> = w.query_filtered::<(Entity, &Visibility), (With<Owned>, Without<ChildOf>)>().iter(w).filter(|(_, v)| **v != Visibility::Hidden).map(|x| x.0).collect();
+    let mut v: Vec<Entity> = w.query_filtered::<(Entity, &Visibility), (With<Owned>, Without<ChildOf>)>().iter(w).filter(|(_, v)| **v != Visibility::Hidden).map(|x| x.0).collect();
+    v.extend(in_hand(w));
     for e in &v { w.entity_mut(*e).insert(Visibility::Hidden); }
     v
 }
@@ -694,6 +701,8 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     let (kind, name) = id.split_once('/').ok_or("`asset` looks like \"models/tree\", \"materials/brick\", \"textures/brick\" or \"anims/run\"")?;
     let w = e.world();
     let hidden = hide_all(w);
+    // Scripts of a prefab may make things and take over the camera; all of that goes again afterwards.
+    let _ = script::exec(w, "__was = { rig = world.camera.rig, grab = input._grabbed } for _, e in world.all() do __was[e.id] = true end world.camera.rig = nil", Duration::from_secs(5));
     // Otherwise new ground would stream in around the studio and shade it.
     let ground = w.remove_resource::<crate::terrain::Terrain>();
     let saved = w.resource::<EnvState>().env.clone();
@@ -806,7 +815,7 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     };
     let out = res();
     let w = e.world();
-    let _ = script::exec(w, "for _, e in world.all() do if string.sub(e.name or '', 1, 2) == '__' then e:destroy() end end", Duration::from_secs(5));
+    let _ = script::exec(w, "for _, e in world.all() do if not __was[e.id] then e:destroy() end end world.camera.rig = __was.rig if input._grabbed ~= __was.grab then input.grab(__was.grab) end __was = nil", Duration::from_secs(5));
     show_all(w, hidden);
     if let Some(g) = ground { w.insert_resource(g); }
     w.resource_mut::<script::Running>().0 = true;

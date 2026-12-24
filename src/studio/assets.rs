@@ -131,14 +131,22 @@ pub fn preview(s: &mut Studio, i: usize) {
 }
 
 fn thumb(s: &mut Studio, id: &str) -> Option<egui::TextureHandle> {
-    if let Some(t) = s.thumbs.get(id) { return t.clone(); }
+    if let Some(t) = s.thumbs.get(id) { return t.clone().or_else(|| s.old_thumbs.get(id).cloned()); }
     s.thumbs.insert(id.into(), None);
     let g = s.game.clone()?;
     let mut a = json!({"game": g, "asset": id, "thumb": true, "size": [240, 180]});
     if id.starts_with("textures/") { a["size"] = json!([480, 166]); }
     if id.starts_with("fx/") { a["frames"] = json!(3); a["seconds"] = json!(1.5); a["distance"] = json!(6.0); }
     s.worker.send(Job { id: id.into(), op: "look", args: a, urgent: false });
-    None
+    s.old_thumbs.get(id).cloned()
+}
+
+/// The game's files have changed, so pictures of them are drawn again; those of the library stay.
+pub fn outdate(s: &mut Studio) {
+    let Some(g) = &s.game else { return };
+    let dir = s.root.join("games").join(g);
+    let list: Vec<String> = s.thumbs.keys().filter(|k| !k.starts_with("game ") && dir.join(format!("{k}.luau")).is_file()).cloned().collect();
+    for k in list { if let Some(t) = s.thumbs.remove(&k).flatten() { s.old_thumbs.insert(k, t); } }
 }
 
 fn texture(ctx: &egui::Context, name: &str, b: &[u8]) -> Option<egui::TextureHandle> {
@@ -269,10 +277,11 @@ fn tile(s: &mut Studio, ui: &mut egui::Ui, i: &Item, size: egui::Vec2, acts: &mu
         let l = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, r.id));
         l.text(c + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme::ACCENT);
     }
-    if r.double_clicked() { acts.push(if i.kind == "scenes" { Act::Scene(i.name.clone()) } else { Act::Edit(id.clone()) }); }
+    if r.double_clicked() { acts.push(match i.kind { "scenes" => Act::Scene(i.name.clone()), "models" if i.own => Act::OpenModel(i.name.clone()), _ => Act::Edit(id.clone()) }); }
     let r = r.on_hover_text(format!("{id}\n{}\nDouble click to open{}", if i.own { "This game" } else { "Shared library" }, if ["models", "prefabs", "fx", "materials"].contains(&i.kind) { ", drag into the scene to use" } else { "" }));
     r.context_menu(|ui| {
         if ui.button("Open").clicked() { acts.push(Act::Edit(id.clone())); ui.close(); }
+        if i.kind == "models" && i.own && ui.button("Open as text").clicked() { acts.push(Act::Edit(id.clone())); ui.close(); }
         if ["models", "prefabs"].contains(&i.kind) && ui.button("Add to scene").clicked() { acts.push(Act::Drop(id.clone(), None)); ui.close(); }
         if i.kind == "materials" && ui.add_enabled(s.selected.is_some(), egui::Button::new("Put on selection")).clicked() { acts.push(material(&i.name)); ui.close(); }
         if !i.own && ui.button("Copy into this game").clicked() { acts.push(Act::Own(id.clone())); ui.close(); }
@@ -330,6 +339,13 @@ pub fn editor(s: &mut Studio, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 }
                 if let Some((n, bad)) = &t.note { ui.add_space(6.0); ui.label(RichText::new(n).monospace().small().color(if *bad { theme::BAD } else { theme::DIM })); }
             });
+        });
+    }
+    if t.kind() == "models" && t.own && super::modeler::is_ours(&t.text) {
+        let (dirty, name) = (t.dirty(), t.id["models/".len()..].to_string());
+        ui.horizontal(|ui| {
+            if theme::primary(ui, "Shape by hand", !dirty) { acts.push(Act::Model(name)); }
+            ui.label(RichText::new(if dirty { "Save first" } else { "This model was made in the modelling view" }).color(theme::DIM));
         });
     }
     if !t.own {

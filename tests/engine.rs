@@ -9,7 +9,10 @@ struct Engine(Child, ChildStdin, BufReader<ChildStdout>);
 
 impl Engine {
     fn new(root: &Path) -> Self {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ultra")).arg("engine").arg("--root").arg(root).env("ULTRA_MUTE", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        Self::with(root, "full")
+    }
+    fn with(root: &Path, limits: &str) -> Self {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ultra")).arg("engine").arg("--root").arg(root).env("ULTRA_MUTE", "1").env("ULTRA_LIMITS", limits).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let (i, o) = (c.stdin.take().unwrap(), BufReader::new(c.stdout.take().unwrap()));
         Engine(c, i, o)
     }
@@ -158,6 +161,15 @@ fn mistakes_are_explained() {
     assert!(t.contains("colour"), "{t}");
     let t = e.fails("world.post('p', {code = 'color = nope;'})");
     assert!(t.contains("nope"), "{t}");
+    // Materials written in place, and the names of a model's own.
+    let own = "local m = world.spawn({name='q', model=geo.merge({geo.box(1,1,1):mat('gold'), geo.sphere(1):mat('ice')})})";
+    e.ok("exec", json!({"code": format!("{own} m.material = {{ base = 'lava' }} m.material = {{ gold = 'ice' }} m.material = {{ gold = {{ base = 'lava', rough = 0.2 }}, ice = '#ff0000' }}")}));
+    assert!(e.fails(&format!("{own} m.material = {{ golf = 'ice' }}")).contains("Did you mean `gold`"));
+    assert!(e.fails(&format!("{own} m.material = {{ base = 'lava', roguh = 1 }}")).contains("Did you mean `rough`"));
+    assert!(e.fails(&format!("{own} m.play = 3")).contains("is a method"));
+    assert!(e.ok("exec", json!({"code": "world.camera.fov = 40 return world.camera.fov"}))["text"].as_str().unwrap().contains("40"));
+    assert!(e.fails("world.material('w', { space = 'local' })").contains("object"));
+    assert!(e.fails("poly.box(1, 1, 1):pick({ 9 })").contains("no face 9"));
     // Shader mistakes name the author's own line, once, and say what to do.
     let t = e.fails("world.material('m', {surface = [[let a = 1.0;\ns.albedo = vec3<f32>(nois3(c.wpos));]]})");
     assert!(t.contains("surface line 2") && t.contains("Did you mean `noise3`") && t.lines().count() < 6, "{t}");
@@ -183,7 +195,7 @@ fn mistakes_are_explained() {
     assert!(e.fails("world.spawn({name='n', pos=vec3(0/0, 1, 0)})").contains("dividing by zero"));
     assert!(e.fails("local b = world.spawn({name='n', model=geo.box(1,1,1), body='dynamic'}) b.vel = vec3(1/0, 0, 0)").contains("dividing by zero"));
     // And the engine is still fine afterwards.
-    e.ok("exec", json!({"code": "return #world.all()"}));
+    e.ok("exec", json!({"code": "local n = 0 for _, e in world.all() do if e.name == 'player' or e.name == 'blaster' then n += 1 end end return n, world.camera.rig ~= nil"}));
 }
 
 #[test]
@@ -217,6 +229,18 @@ fn every_kind_of_sky_survives_drawing_and_not_drawing() {
     }
 }
 
+/// Older Macs offer sixteen samplers and no arrays of textures. Everything has to draw there too.
+#[test]
+fn everything_draws_within_the_limits_of_older_macs() {
+    let d = project(&[]);
+    let mut e = Engine::with(d.path(), "low");
+    e.ok("project", json!({"action": "new", "game": "low", "template": "fps"}));
+    e.ok("look", json!({"game": "low", "size": [160, 90]}));
+    e.ok("look", json!({"asset": "materials/glass, materials/carpaint, materials/rock, materials/water, materials/heat_haze, materials/foliage_leaves", "size": [96, 64]}));
+    e.ok("look", json!({"asset": "fx/explosion", "frames": 2, "size": [96, 64]}));
+    e.ok("look", json!({"asset": "post/crt", "size": [96, 64]}));
+}
+
 #[test]
 fn every_template_plays() {
     let d = project(&[]);
@@ -226,6 +250,14 @@ fn every_template_plays() {
         e.ok("project", json!({"action": "new", "game": g, "template": t}));
         let steps = if t == "empty" { json!([{"wait": 0.5}, {"expect": "world.find('cube') ~= nil"}]) } else { json!([{"wait": 0.4}, {"exec": "world.p0 = world.find('player').pos"}, {"hold": ["W", "Mouse1"], "for": 1.0}, {"expect": "world.find('player').pos:dist(world.p0) > 1"}, {"expect": "math.abs(world.find('player').pos.y - world.p0.y) < 3"}]) };
         e.ok("play", json!({"game": g, "steps": steps}));
+        // Looking at a prefab whose script takes the camera leaves nothing behind.
+        if t == "fps" {
+            let state = |e: &mut Engine| e.ok("exec", json!({"code": "local n = 0 for _, e in world.all() do if e.name == 'player' or e.name == 'blaster' then n += 1 end end return n, world.camera.rig ~= nil"}))["text"].as_str().unwrap().trim().to_string();
+            let was = state(&mut e);
+            e.ok("look", json!({"asset": "prefabs/player", "thumb": true, "size": [96, 64]}));
+            e.ok("look", json!({"asset": "fx/sparks", "frames": 2, "size": [96, 64]}));
+            assert_eq!(state(&mut e), was);
+        }
     }
 }
 

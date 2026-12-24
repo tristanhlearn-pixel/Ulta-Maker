@@ -112,7 +112,17 @@ local setters = {
 	parent = function(e, v) e:attach(v) end,
 	worldPos = function() error("worldPos is read-only; set pos (relative to the parent) instead", 3) end,
 	alive = function() error("alive is read-only; call :destroy()", 3) end,
+	-- These are methods, but writing them as fields means the same.
+	material = function(e, v) e:material(v) end,
+	model = function(e, v) e:model(v) end,
+	light = function(e, v) e:light(v) end,
+	body = function(e, v) e:body(v) end,
 }
+-- The camera's lens reads and writes like any other field.
+for _, k in { "fov", "ortho", "near", "far" } do
+	getters[k] = function(e) if e == world.camera then return world._lens[k] end return rawget(e, k) end
+	setters[k] = function(e, v) if e == world.camera then e.lens({ [k] = v }) else rawset(e, k, v) end end
+end
 Entity.__index = function(e, k)
 	local g = getters[k]
 	if g then return g(e) end
@@ -121,6 +131,7 @@ end
 Entity.__newindex = function(e, k, v)
 	local s = setters[k]
 	if s then return s(e, v) end
+	if type(Entity[k]) == "function" and type(v) ~= "function" then error(`{k} is a method; call e:{k}(...)`, 2) end
 	rawset(e, k, v)
 end
 Entity.__tostring = function(e) return `Entity({e.name or "?"} #{e.id})` end
@@ -475,6 +486,7 @@ end
 local cam = wrap(E.camera(), "Camera")
 world.camera = cam
 local lens = { fov = 60 }
+world._lens = lens
 rawset(cam, "_shake", 0)
 function cam.lens(t) for k, v in t do lens[k] = v end if t.fov then lens.ortho = nil end E.setLens(t) end
 function cam.shake(amount) rawset(cam, "_shake", math.min(cam._shake + amount, 2)) end

@@ -24,8 +24,10 @@ local g = p:geo()                                                -- to a mesh; g
 assert(g.openEdges == 0)
 ```
 `poly.box(w,h,d,{segs}) poly.cylinder(r,h,{top,sides,hsegs}) poly.grid(w,d,sx,sz) poly.faces(points, faces)`; `geo:poly()`.
-`:select("all" "none" "invert" "top" "bottom" "sides", direction, tag, or function(face))` where a face has `normal center area mat tag index selected`. `:grow(n) :extrude(dist,{individual,dir,scale,steps}) :inset(amount,{depth,individual}) :move :rotate :scale :delete :bridge() :cut(normal, d) :bevel(width,{segs,angle,border}) :crease(weight,{angle,border}) :subdivide(n) :mat(name) :tag(name) :geo(smoothAngle) :lattice(radius)`.
+`:select("all" "none" "invert" "top" "bottom" "sides", direction, tag, or function(face)) :pick({ 1, 4 })` (by number) where a face has `normal center area mat tag index selected`. `:grow(n) :extrude(dist,{individual,dir,scale,steps}) :inset(amount,{depth,individual}) :move :rotate :scale :delete :bridge() :cut(normal, d) :bevel(width,{segs,angle,border}) :crease(weight,{angle,border}) :subdivide(n) :mat(name) :tag(name) :geo(smoothAngle) :lattice(radius)`.
 Smooth forms: model a coarse cage, `:crease()` the edges to keep, then `:subdivide(2)`.
+
+Files that begin with `-- Made in the modelling view` were shaped by the user by hand, one step per line; `:pick({ 3, 7 })` chooses faces by number. Keep that form when you change them (one `b:...` line per step), so that they can open them there again. With the application open, `inspect` with `live: true` tells you which faces they have chosen.
 
 ## sdf: sculpting
 Solid shapes that blend. Best for organic things, castings and melted joins.

@@ -463,6 +463,8 @@ impl LuaUserData for P {
             ud.borrow_mut::<P>()?.0.sel = sel;
             Ok(ud)
         });
+        // Faces by number, as the modelling view writes them.
+        ch!("pick", |p, l => Vec<usize>| { let n = p.faces.len(); if let Some(b) = l.iter().find(|i| **i == 0 || **i > n) { return err(format!("pick: there is no face {b}; this shape has {n} faces")); } p.sel = vec![false; n]; for i in l { p.sel[i - 1] = true; } });
         ch!("grow", |p, n => Option<u32>| p.grow(n.unwrap_or(1)));
         ch!("extrude", |p, (d, o) => (f32, Option<LuaTable>)| {
             let o = Opts::new(o, "extrude");

@@ -157,6 +157,12 @@ pub fn dialogs(s: &mut Studio, ctx: &egui::Context, acts: &mut Vec<Act>) {
                 if theme::primary(ui, "Create", !n.name.is_empty()) || enter {
                     match assets::create(&s.root, s.game.as_deref().unwrap_or(""), n.kind, n.name.trim()) { Ok(id) => { acts.push(Act::Edit(id)); keep = false; } Err(e) => n.error = e }
                 }
+                if n.kind == "models" && ui.add_enabled(!n.name.is_empty(), egui::Button::new("Shape by hand").min_size(vec2(110.0, 30.0))).on_hover_text("Form it yourself, face by face").clicked() {
+                    match assets::create(&s.root, s.game.as_deref().unwrap_or(""), n.kind, n.name.trim()) {
+                        Ok(_) => { let f = s.root.join("games").join(s.game.as_deref().unwrap_or("")).join("models").join(format!("{}.luau", n.name.trim())); let _ = std::fs::write(f, super::modeler::starter()); acts.push(Act::Model(n.name.trim().into())); keep = false; }
+                        Err(e) => n.error = e,
+                    }
+                }
                 if ui.add(egui::Button::new("Cancel").min_size(vec2(80.0, 30.0))).clicked() { keep = false; }
             });
         });

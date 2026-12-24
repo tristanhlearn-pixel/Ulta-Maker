@@ -43,6 +43,10 @@ ab_glyph = "0.2"
 flate2 = "1"
 editpe = "0.2"
 
+# Windows without Vulkan would otherwise use its old shader compiler, which takes minutes.
+[target.'cfg(windows)'.dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["statically-linked-dxc"] }
+
 [build-dependencies]
 flate2 = "1"
 

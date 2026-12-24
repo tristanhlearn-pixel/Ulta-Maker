@@ -53,6 +53,7 @@ pub fn context(world: &World) -> String {
 pub fn describe(world: &World, s: &Studio) -> String {
     let mut t = match (&s.game, &s.scene) { (Some(g), Some(c)) => format!("open: games/{g}, scene {c}"), _ => "no game is open".into() };
     if let Some(a) = s.tab.checked_sub(1).and_then(|i| s.tabs.get(i)) { t += &format!("\neditor tab: {}", a.path.display()); }
+    if let Some(m) = &s.modeler { t += "\n"; t += &m.context(); }
     match s.selected.filter(|e| world.get_entity(*e).is_ok()) {
         Some(e) => {
             let p = world.get::<Transform>(e).map_or(Vec3::ZERO, |t| t.translation);

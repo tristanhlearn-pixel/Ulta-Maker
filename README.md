@@ -8,6 +8,7 @@ Models, textures, materials, animation, particles, sound and gameplay are all pl
 Open Ultra Maker and you get a start page with your games. Open one to edit it:
 
 - **Scene**: click things, move them with handles, change their values, drop in models, materials and effects from the asset browser, change sun, sky and lens. Undo, redo and save.
+- **Modelling**: *+ Add > Shape by hand* opens a modelling view: click faces, then extrude, inset, round, cut, move, turn, scale or paint them. Every step stays editable, and is saved as readable code that an AI can carry on from.
 - **Files**: every model, material, texture and effect is a short text file. Open one and a picture of the result sits beside it, with sliders for its values.
 - **Assistant**: talk to Claude or Codex inside the window. It knows what is open and what you have selected.
 - **Play** runs the game right there. **Export** turns it into one `.exe` for Windows, one application for Mac and one file for Linux, whichever computer you are on. Players need nothing else.
@@ -20,7 +21,7 @@ Every push builds ready-to-run downloads: open the latest green run under **Acti
 The programs are not signed with a paid certificate, so the first start asks for confirmation. Windows: *More info*, then *Run anyway*. Mac: open it once, then *System Settings > Privacy & Security > Open Anyway*. The same goes for games you export.
 
 ### Building it yourself
-1. Install [Rust](https://rustup.rs). On Linux also: `sudo apt install clang mold libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev`
+1. Install [Rust](https://rustup.rs). On Linux also: `sudo apt install g++ pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev`
 2. `cargo build --release` (the first build takes several minutes), then `./ultra` (on Windows `.\ultra`)
 
 A GPU with Vulkan, Metal or DirectX 12 is needed for real-time speed.

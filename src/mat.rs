@@ -202,6 +202,8 @@ pub struct MatSpec {
     /// Real-world width of one texture repeat.
     pub size: f32,
     pub triplanar: bool,
+    /// Patterns belong to the object and move with it, instead of lying in the world.
+    pub own_space: bool,
     pub parallax: f32,
     pub untile: f32,
     pub emissive: Vec3,
@@ -237,7 +239,7 @@ pub struct MatSpec {
 impl Default for MatSpec {
     fn default() -> Self {
         MatSpec {
-            color: Vec4::ONE, rough: 0.7, metal: 0.0, normal: 1.0, ao: 1.0, size: 1.0, triplanar: false, parallax: 0.0, untile: 0.0, emissive: Vec3::ZERO, wind: 0.0,
+            color: Vec4::ONE, rough: 0.7, metal: 0.0, normal: 1.0, ao: 1.0, size: 1.0, triplanar: false, own_space: false, parallax: 0.0, untile: 0.0, emissive: Vec3::ZERO, wind: 0.0,
             unlit: false, blend: Blend::Opaque, double_sided: false, cull: Some(Face::Back), reflectance: 0.5, clearcoat: 0.0, clearcoat_rough: 0.1, transmission: 0.0,
             thickness: 0.0, ior: 1.5, absorb: None, subsurface: 0.0, anisotropy: 0.0, anisotropy_angle: 0.0, depth_bias: 0.0, fog: true, maps: TexSet::default(), average: Vec3::ONE, textures: vec![], uniforms: vec![],
             vertex: String::new(), surface: String::new(), light: String::new(), functions: String::new(),
@@ -270,7 +272,7 @@ impl MatSpec {
             surf: vec4(self.rough, self.metal, self.normal, self.ao),
             map: vec4(self.size, self.triplanar as u32 as f32, self.parallax, self.untile),
             emissive: self.emissive.extend(self.wind),
-            flags: uvec4(flags, self.unlit as u32, 0, std),
+            flags: uvec4(flags, self.unlit as u32, self.own_space as u32, std),
             absorb: self.absorb.map_or(Vec4::ONE, |a| a.0.extend(a.1)),
             more: vec4(self.ior, self.anisotropy, turn.x, turn.y),
             user,
@@ -357,6 +359,7 @@ pub fn check(m: &MatSpec) -> Result<(), String> {
 struct View {{ world_position: vec3<f32>, exposure: f32, viewport: vec4<f32>, mip_bias: f32, clip_from_world: mat4x4<f32>, world_from_clip: mat4x4<f32>, world_from_view: mat4x4<f32>, view_from_world: mat4x4<f32>, clip_from_view: mat4x4<f32>, view_from_clip: mat4x4<f32> }};
 var<private> view: View;
 var<private> ultra: UltraParams;
+var<private> g_frame: mat3x3<f32>;
 fn params() -> UltraParams {{ return ultra; }}
 {tex}
 fn wind_sway(p: vec3<f32>, origin: vec3<f32>, t: f32, amount: f32) -> vec3<f32> {{ return p; }}
@@ -378,7 +381,7 @@ fn check_light(c: Ctx, s0: Surf) -> vec4<f32> {{
     {{ {user}{} }}
     return color;
 }}
-@fragment fn main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{ var c: Ctx; c.wpos = at.xyz; let s = check_surface(c); return check_light(c, s) + vec4<f32>(check_vertex(at.xyz, at.xyz, at.xy, at, at.x, 0u), 1.0); }}
+@fragment fn main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{ var c: Ctx; c.wpos = at.xyz; c.pos = at.xyz; let s = check_surface(c); return check_light(c, s) + vec4<f32>(check_vertex(at.xyz, at.xyz, at.xy, at, at.x, 0u), 1.0); }}
 ",
         cut("struct UltraParams {", "@if(BINDLESS)"), NOISE, cut("/// What the surface looks like", "/// Bends geometry"),
         own("functions", &m.functions), own("vertex", &m.vertex), own("surface", &m.surface), own("light", &m.light)

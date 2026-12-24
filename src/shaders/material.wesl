@@ -75,6 +75,8 @@ struct UltraBindings { data: u32, wrap_image: u32, wrap: u32, edge_image: u32, e
 
 var<private> g_slot: u32;
 var<private> g_time: f32;
+/// Turns directions of the pattern into those of the world.
+var<private> g_frame: mat3x3<f32>;
 
 fn params() -> UltraParams {
 @if(BINDLESS)
@@ -112,6 +114,9 @@ struct Surf {
 struct Ctx {
     wpos: vec3<f32>, time: f32,
     wnormal: vec3<f32>, dist: f32,
+    /// Where the pattern is sampled, in metres, and the direction the surface has there: the same as
+    /// the two above, or measured from the object so that the pattern goes where it goes.
+    pos: vec3<f32>, nrm: vec3<f32>,
     view: vec3<f32>, ao: f32,
     uv: vec2<f32>, edge: f32, front: bool,
     color: vec4<f32>,
@@ -296,10 +301,10 @@ fn eval_surface(c: Ctx) -> Surf {
         let scale = 1.0 / max(U.map.x, 0.0001);
         var m: MapSet;
         if U.map.y > 0.0 {
-            // World-space projection from three sides.
-            var w = pow(abs(c.wnormal), vec3<f32>(6.0)); w /= w.x + w.y + w.z;
-            let q = c.wpos * scale;
-            let sx = select(1.0, -1.0, c.wnormal.x < 0.0); let sy = select(1.0, -1.0, c.wnormal.y < 0.0); let sz = select(1.0, -1.0, c.wnormal.z < 0.0);
+            // Projection from three sides.
+            var w = pow(abs(c.nrm), vec3<f32>(6.0)); w /= w.x + w.y + w.z;
+            let q = c.pos * scale;
+            let sx = select(1.0, -1.0, c.nrm.x < 0.0); let sy = select(1.0, -1.0, c.nrm.y < 0.0); let sz = select(1.0, -1.0, c.nrm.z < 0.0);
             let mx = fetch_untiled(vec2<f32>(-q.z * sx, -q.y), flags, U.map.w);
             let my = fetch_untiled(vec2<f32>(q.x, q.z * sy), flags, U.map.w);
             let mz = fetch_untiled(vec2<f32>(q.x * sz, -q.y), flags, U.map.w);
@@ -310,11 +315,11 @@ fn eval_surface(c: Ctx) -> Surf {
             m.nh = mx.nh * w.x + my.nh * w.y + mz.nh * w.z;
             if (flags & 2u) != 0u {
                 let nx = unpack_normal(mx.nh, U.surf.z); let ny = unpack_normal(my.nh, U.surf.z); let nz = unpack_normal(mz.nh, U.surf.z);
-                let N = c.wnormal;
-                s.normal = normalize(
+                let N = c.nrm;
+                s.normal = normalize(g_frame * (
                     w.x * vec3<f32>(N.x, N.y - nx.y, N.z - nx.x * sx) +
                     w.y * vec3<f32>(N.x + ny.x, N.y, N.z + ny.y * sy) +
-                    w.z * vec3<f32>(N.x + nz.x * sz, N.y - nz.y, N.z));
+                    w.z * vec3<f32>(N.x + nz.x * sz, N.y - nz.y, N.z)));
             }
         } else {
             var uv = c.uv * scale;
@@ -367,6 +372,13 @@ fn make_ctx(in: VertexOutput, is_front: bool) -> Ctx {
     n = normalize(n);
     if !c.front { n = -n; }
     c.wnormal = n;
+    c.pos = c.wpos; c.nrm = n;
+    g_frame = mat3x3<f32>(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+    if params().flags.z != 0u {
+        let w = mesh_functions::get_world_from_local(in.instance_index);
+        g_frame = mat3x3<f32>(normalize(w[0].xyz), normalize(w[1].xyz), normalize(w[2].xyz));
+        c.pos = (c.wpos - w[3].xyz) * g_frame; c.nrm = n * g_frame;
+    }
 @if(VERTEX_UVS_A)
     c.uv = in.uv;
     c.ao = 1.0; c.edge = 0.5;

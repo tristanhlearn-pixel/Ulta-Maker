@@ -1,6 +1,6 @@
 //! The editing page: bar on top, objects on the left, their values on the right, assets, console and
 //! assistant below, and the scene or an open file in the middle.
-use super::{Act, Bottom, Studio, assets, edits, hub, link, theme};
+use super::{Act, Bottom, Studio, assets, edits, hub, link, modeler, theme};
 use crate::script::{Owned, world_api::ModelRef};
 use bevy::gizmos::transform_gizmo::{TransformGizmoMode, TransformGizmoSettings, TransformGizmoSpace};
 use bevy::prelude::*;
@@ -13,6 +13,7 @@ pub fn ui(world: &mut World, s: &mut Studio, full: &mut egui::Ui, acts: &mut Vec
         scene(s, full);
         return;
     }
+    if s.modeler.is_some() { return shaping(s, full, acts); }
     bar(world, s, full, acts);
     // While the game runs, only the bar and the bottom panel are in the way.
     let editing = !s.playing || s.fly;
@@ -38,6 +39,18 @@ pub fn ui(world: &mut World, s: &mut Studio, full: &mut egui::Ui, acts: &mut Vec
         let hint = if s.playing && !s.fly { "F6 pauses and frees the mouse     F5 stops" } else { "Right mouse + WASD to fly     Middle mouse slides     Alt + drag orbits     F frames the selection" };
         ui.painter().text(s.view.left_bottom() + vec2(10.0, -10.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(11.5), Color32::from_white_alpha(120));
         ui.painter().text(s.view.right_top() + vec2(-10.0, 8.0), egui::Align2::RIGHT_TOP, format!("{:.0} fps", 1000.0 / s.frame_ms.max(0.01)), egui::FontId::proportional(11.5), Color32::from_white_alpha(120));
+    });
+}
+
+/// The modelling view: steps on the left, tools on the right.
+fn shaping(s: &mut Studio, full: &mut egui::Ui, acts: &mut Vec<Act>) {
+    egui::Panel::top("shape bar").exact_size(42.0).show(full, |ui| { ui.horizontal_centered(|ui| modeler::bar(s, ui, acts)); });
+    egui::Panel::left("shape steps").default_size(230.0).size_range(170.0..=420.0).resizable(true).show(full, |ui| fixed(ui, |ui| modeler::left(s, ui)));
+    egui::Panel::right("shape tools").default_size(270.0).size_range(220.0..=420.0).resizable(true).show(full, |ui| fixed(ui, |ui| modeler::right(s, ui)));
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG)).show(full, |ui| {
+        s.view = ui.available_rect_before_wrap();
+        scene(s, ui);
+        ui.painter().text(s.view.left_bottom() + vec2(10.0, -10.0), egui::Align2::LEFT_BOTTOM, modeler::hint(s), egui::FontId::proportional(13.0), Color32::from_white_alpha(210));
     });
 }
 
@@ -121,6 +134,7 @@ fn tree(world: &mut World, s: &mut Studio, ui: &mut egui::Ui, acts: &mut Vec<Act
             for (n, m) in [("Box", "geo.box(1, 1, 1, { bevel = 0.02 })"), ("Ball", "geo.sphere(0.5)"), ("Cylinder", "geo.cylinder(0.5, 1)"), ("Floor", "geo.plane(10, 10)")] {
                 if ui.button(n).clicked() { acts.push(Act::Shape(n.to_lowercase(), m)); ui.close(); }
             }
+            if ui.button("Shape by hand...").on_hover_text("A new model you form yourself, face by face").clicked() { acts.push(Act::NewShape); ui.close(); }
             ui.separator();
             if ui.button("Lamp").clicked() { acts.push(Act::AddHere(json!({"name": "lamp", "light": {"type": "point", "intensity": 10, "range": 12, "color": "#ffdcae"}}))); ui.close(); }
             if ui.button("Spotlight").clicked() { acts.push(Act::AddHere(json!({"name": "spotlight", "rot": {"vec3": [-60, 0, 0]}, "light": {"type": "spot", "intensity": 30, "range": 20, "angle": 40}}))); ui.close(); }
@@ -235,7 +249,7 @@ fn inspector(world: &mut World, s: &mut Studio, ui: &mut egui::Ui, acts: &mut Ve
         ui.horizontal(|ui| {
             ui.label(if id.is_empty() || id.starts_with("inline") { "made in the scene".to_string() } else { id.clone() });
             ui.label(RichText::new(format!("{tris} triangles")).color(theme::DIM).small());
-            if s.assets.items.iter().any(|i| i.kind == "models" && i.name == id) && ui.small_button("Edit").clicked() { acts.push(Act::Edit(format!("models/{id}"))); }
+            if s.assets.items.iter().any(|i| i.kind == "models" && i.name == id) && ui.small_button("Edit").clicked() { acts.push(Act::OpenModel(id.clone())); }
         });
         for f in about["params"].as_array().into_iter().flatten() {
             if let Some(v) = field(ui, f) { let k = f[0].as_str().unwrap_or(""); acts.push(Act::Field(format!("params.{k}"), v.clone(), format!("e:model({}, {{ [{}] = {} }})", edits::quote(&id), edits::quote(k), edits::luau(&v)))); }

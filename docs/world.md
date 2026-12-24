@@ -21,7 +21,7 @@ return {
 |---|---|
 | `name`, `tags`, `data` | identity; `data` copies fields onto the entity |
 | `pos`, `rot`, `scale`, `parent` | placement, relative to the parent |
-| `model`, `params`, `material`, `shadows`, `cull` | looks; `model` is an id, a Geo or a model table; `material` is one name or `{slot = name}` |
+| `model`, `params`, `material`, `shadows`, `cull` | looks; `model` is an id, a Geo or a model table; `material` is a name, a colour such as `"#8a8d90 metal=1"`, a definition in place such as `{ base = "lava", uniforms = { crust = 0.3 } }`, or `{ wood = ... }` with one of those per material of the model |
 | `set` | values for this object's material: `{ tint = "#ff0000", rust = 0.2 }` |
 | `body` | see physics: `"static"`, `"dynamic"`, `"character"`, `"kinematic"`, `"sensor"` or a table |
 | `light` | `{type="point"/"spot"/"rect", color, intensity, range, angle, softness, size, shadows}`; intensity 1 lights a surface 1 m away like full sun |
