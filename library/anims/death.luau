@@ -1,3 +1,4 @@
+-- Collapse to the ground, once.
 return { length = 1.15, loop = false, tracks = {
 	["hips.pos"] = { { 0, vec3(0, 0, 0) }, { 0.35, vec3(0, -0.28, 0.1), "in" }, { 0.75, vec3(0, -0.84, 0.42), "in" }, { 0.85, vec3(0, -0.82, 0.42) }, { 0.95, vec3(0, -0.85, 0.42) } },
 	["hips"] = { { 0, vec3(0, 0, 0) }, { 0.35, vec3(16, 6, 0) }, { 0.75, vec3(86, 12, 4), "in" } },

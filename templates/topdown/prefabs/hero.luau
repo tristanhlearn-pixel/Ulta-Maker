@@ -1,1 +1,1 @@
-return { model = "human", params = { detail = 0.024 }, body = "character", tags = { "player" }, script = "hero" }
+return { model = "droid", params = { detail = 0.014 }, body = "character", tags = { "player" }, script = "hero" }

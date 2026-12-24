@@ -1,3 +1,4 @@
+-- A rounded boulder. Vary size and seed.
 return { params = { size = 1.6, seed = 1 }, masks = true, build = function(p)
 	local r = rng(p.seed)
 	local shape = sdf.box(1, 0.75, 0.85, { round = 0.12 }):rotate(vec3(r:range(-15, 15), r:range(0, 90), r:range(-15, 15)))

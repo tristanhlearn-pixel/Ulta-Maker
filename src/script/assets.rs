@@ -416,7 +416,7 @@ struct Shape {
 
 impl Shape {
     /// Raised whenever building or this layout changes, so old files are not used.
-    const VERSION: u64 = 1;
+    const VERSION: u64 = 2;
 
     fn save(&self, path: &std::path::Path) {
         let mut w = ugeo::store::Writer::default();

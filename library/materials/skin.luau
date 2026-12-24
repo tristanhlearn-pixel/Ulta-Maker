@@ -1,3 +1,4 @@
+-- Skin.
 return { rough = 0.52, subsurface = 0.12, reflectance = 0.42, surface = [[
 	let n = noise3(vec3<f32>(c.uv * 34.0, 1.0));
 	s.albedo *= 0.96 + 0.05 * n;

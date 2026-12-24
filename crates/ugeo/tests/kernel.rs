@@ -255,7 +255,7 @@ fn many_small_booleans_stay_watertight() {
 fn stored_meshes_come_back_exactly_or_not_at_all() {
     let mut g = cuboid(vec3(1., 2., 3.), 0.1, 2, UVec3::ONE);
     g.bake_masks(16, 0.0);
-    g.merge(&sphere(0.5, 16));
+    g.merge(&sphere(0.5, 16, 8));
     let mut w = store::Writer::default();
     w.geo(&g);
     let back = store::Reader(&w.0).geo().unwrap();
@@ -267,4 +267,20 @@ fn stored_meshes_come_back_exactly_or_not_at_all() {
         b[n] ^= 0xff;
         let _ = store::Reader(&b).geo();
     }
+}
+
+#[test]
+fn wear_stays_on_the_bevels_of_a_plain_box() {
+    let mut g = cuboid(vec3(1.0, 4.0, 1.0), 0.03, 2, UVec3::ONE);
+    let before = g.tri_count();
+    g.bake_masks(32, 0.0);
+    assert_eq!(g.tri_count(), before);
+    // Corners of the large faces are nearly flat; those of the bevels are worn.
+    let (mut flat, mut worn) = (0, 0);
+    for t in g.idx.chunks_exact(3) {
+        let p = [t[0], t[1], t[2]].map(|i| g.pos[i as usize]);
+        let big = (p[1] - p[0]).cross(p[2] - p[0]).length() > 0.5;
+        for i in t { let e = g.mask[*i as usize].y; if big { assert!(e < 0.58, "{e}"); flat += 1; } else if e > 0.65 { worn += 1; } }
+    }
+    assert!(flat > 0 && worn > 0, "{flat} {worn}");
 }

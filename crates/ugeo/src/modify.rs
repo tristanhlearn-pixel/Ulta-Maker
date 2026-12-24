@@ -313,6 +313,31 @@ impl Geo {
             let c = if bend[w].1 > 0.0 { bend[w].0 / bend[w].1 } else { 0.0 };
             self.mask[i] = vec2(ao[w], (0.5 + c * 0.9).clamp(0.0, 1.0));
         }
+        self.keep_wear_on_edges(size * 0.03);
+    }
+
+    /// Masks live on corners, so a large face whose corners are all worn would look worn all over. Such
+    /// faces get corners of their own with the wear taken out; the bevels around them keep theirs.
+    fn keep_wear_on_edges(&mut self, wide: f32) {
+        let mut own: HashMap<(u32, u8), u32> = HashMap::new();
+        for t in 0..self.tri_count() {
+            let c = [self.idx[t * 3], self.idx[t * 3 + 1], self.idx[t * 3 + 2]];
+            let p = c.map(|i| self.pos[i as usize]);
+            let long = p[0].distance(p[1]).max(p[1].distance(p[2])).max(p[2].distance(p[0]));
+            let height = (p[1] - p[0]).cross(p[2] - p[0]).length() / long.max(1e-9);
+            if height <= wide { continue; }
+            // In steps, so that neighbours of similar size still share corners.
+            let step = ((wide / height) * 8.0).round() as u8;
+            for (k, v) in c.into_iter().enumerate() {
+                if (self.mask[v as usize].y - 0.5).abs() < 0.02 { continue; }
+                let n = *own.entry((v, step)).or_insert_with(|| {
+                    let n = self.lerp_vertex(v as usize, v as usize, 0.0);
+                    self.mask[n as usize].y = 0.5 + (self.mask[v as usize].y - 0.5) * step as f32 / 8.0;
+                    n
+                });
+                self.idx[t * 3 + k] = n;
+            }
+        }
     }
 
     /// Fractal noise displacement with deterministic parameters.

@@ -1,3 +1,4 @@
+-- Grass blades on a transparent card.
 return { size = 512, clamp = true, relief = 0.01, code = [[
 	s.alpha = 0.0; let y = 1.0 - uv.y;
 	for (var i = 0; i < 26; i++) {

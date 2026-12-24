@@ -1,3 +1,4 @@
+-- Bare earth with pebbles.
 return { size = 1024, relief = 0.035, code = [[
 	let n = tfbm(uv, 8.0, 6); let p = tcells(uv + n * 0.02, 22.0); let q = tcells(uv + 0.5, 51.0);
 	let stone = smoothstep(0.38, 0.22, p.x) * step(0.62, p.z); let peb = smoothstep(0.36, 0.2, q.x) * step(0.55, q.z);

@@ -131,7 +131,7 @@ fn physics_input_and_playtests() {
     // A kerb on top of the ground is a step, not a wall.
     e.ok("play", json!({"game": "doc", "steps": [{"exec": "world.spawn({name='f', model=geo.box(12, 0.4, 12), pos=vec3(200, -0.2, 0), body='static'}) world.spawn({name='k', model=geo.box(6, 0.3, 12), pos=vec3(203, 0, 0), body='static'})"}, {"wait": 0.2}, {"exec": "world.g = world.nav({center=vec3(200, 1, 0), size=vec3(12, 3, 12), cell=0.5}) return nil"}, {"expect": "world.g:path(vec3(196, 0, 0), vec3(204, 0.15, 0)) ~= nil"}, {"expect": "world.g:path(vec3(204, 0.15, 0), vec3(196, 0, 0)) ~= nil"}]}));
     // Running backwards is still running: weights stay in range and feet still land.
-    e.ok("play", json!({"game": "doc", "steps": [{"exec": "world.steps = 0 world.r = world.spawn('human', {name='r', params={detail=0.04}, pos=vec3(50, 0, 0), onAnim=function(e, n) if n == 'step' then world.steps += 1 end end}) world.r:blend({idle=0.2, run=0.8}) world.r:animSpeed(-1) return nil"}, {"wait": 3}, {"expect": "(function() local s = 0 for _, a in world.r.animation do s += a.weight end return s > 0.98 and s < 1.02 end)()"}, {"expect": "world.steps >= 6"}, {"expect": "world.r:bone('head').worldPos.y > 1.4"}]}));
+    e.ok("play", json!({"game": "doc", "steps": [{"exec": "world.steps = 0 world.r = world.spawn('droid', {name='r', params={detail=0.04}, pos=vec3(50, 0, 0), onAnim=function(e, n) if n == 'step' then world.steps += 1 end end}) world.r:blend({idle=0.2, run=0.8}) world.r:animSpeed(-1) return nil"}, {"wait": 3}, {"expect": "(function() local s = 0 for _, a in world.r.animation do s += a.weight end return s > 0.98 and s < 1.02 end)()"}, {"expect": "world.steps >= 6"}, {"expect": "world.r:bone('head').worldPos.y > 1.4"}]}));
     // Things removed by the engine mid-tween do not stop everyone else's updates.
     e.ok("play", json!({"game": "doc", "steps": [{"exec": "local b = world.spawn({name='b', pos=vec3(0, 9, 0)}) local t = world.trail(b, {life=0.05}) world.tween(t, {pos=vec3(0, 5, 0)}, 5) b:destroy() world.ticks = 0 world.onUpdate(function() world.ticks += 1 end) return nil"}, {"wait": 1}, {"expect": "world.ticks > 50"}]}));
     // Spent trails leave nothing behind.
@@ -172,6 +172,9 @@ fn mistakes_are_explained() {
     // A material's own values win over the engine's names.
     e.ok("exec", json!({"code": "world.material('m', { uniforms = { origin = vec3(0,0,0), color = '#ff0000', time = 2 }, vertex = 'p += origin;', surface = [[s.albedo = color * time;]] }) world.spawn({ name = 'm', model = geo.box(1, 1, 1), material = 'm' })"}));
     e.ok("look", json!({"size": [64, 36]}));
+    // They can be set on an object that was given the material, and on one based on another.
+    e.ok("exec", json!({"code": "world.material('v', { base = 'lava', uniforms = { crust = 0.2 } }) local a = world.spawn({ name = 'a', model = geo.box(1, 1, 1), material = 'v', set = { hot = '#00ff00' } }) a:set('crust', 0.7)"}));
+    assert!(e.fails("world.material('w', { base = 'lavva' })").contains("lava"));
     // Files outside the project are out of reach.
     assert!(e.fails("world.texture('t', {albedo = '../../../etc/passwd'})").contains("inside the game folder"));
     assert!(e.fails("require('../../secrets')").contains("not a valid name"));

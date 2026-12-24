@@ -1,3 +1,4 @@
+-- Short grass seen from above.
 return { size = 1024, relief = 0.03, code = [[
 	let n = tfbm(uv, 6.0, 6); let f = tfbm(uv.yx + 0.3, 48.0, 3);
 	var blades = 0.0;

@@ -1,3 +1,4 @@
+-- Breathing while standing.
 return { length = 3.2, pose = function(t, ph)
 	local b = math.sin(ph * math.pi * 2)
 	return {

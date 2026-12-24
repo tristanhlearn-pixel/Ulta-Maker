@@ -27,11 +27,11 @@ return { length = 1, loop = true,
 }
 ```
 `tracks` keys are `"bone.rot"`, `"bone.pos"` or `"bone.scale"` with `{time, value, ease}`; eases are `linear smooth step in out back`. `pose` computes bones with code. `events` arrive at `onAnim(event)`; one-shot clips also send `end:<clip>`.
-Library clips: `idle walk run sprint jump aim punch death`. View them with `look` asset `anims/run`, anim `human`.
+Library clips: `idle walk run sprint jump aim punch death`. View them with `look` asset `anims/run`, anim `droid`.
 
 ## Playing
 ```lua run
-local e = world.spawn("human", { name = "actor", params = { detail = 0.03 } })
+local e = world.spawn("droid", { name = "actor" })
 e:play("idle")
 e:play("run", { fade = 0.2, speed = 1.1 })
 e:blend({ idle = 0.3, walk = 0.7 })                          -- weights; clips stay in step

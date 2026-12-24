@@ -45,7 +45,7 @@ return {
 }
 ```
 ```lua file=prefabs/hero_doc.luau
-return { model = "human", params = { detail = 0.024 }, body = "character", tags = { "player" }, script = "hero_doc" }
+return { model = "droid", body = "character", tags = { "player" }, script = "hero_doc" }
 ```
 ```lua file=scripts/hero_doc.luau
 return {

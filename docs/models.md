@@ -56,4 +56,4 @@ assert(wall.openEdges == 0 and rail.tris > 0 and vase.tris > 0)
 ```
 
 ## Making it look good
-Bevel everything: real edges catch light. Break up large flat areas with panels, seams, bolts and trims. Vary with `rng(p.seed)`. Give each surface type its own material slot. Check silhouettes with `look` from three sides, and `mode:"wireframe"` for density. Library examples worth copying: `human`, `oak`, `pine`, `boulder`.
+Bevel everything: real edges catch light. Break up large flat areas with panels, seams, bolts and trims. Vary with `rng(p.seed)`. Give each surface type its own material slot. Check silhouettes with `look` from three sides, and `mode:"wireframe"` for density. Library examples worth copying: `droid`, `oak`, `pine`, `boulder`.

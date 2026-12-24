@@ -1,3 +1,4 @@
+-- Cracked cliff rock.
 return { size = 1024, relief = 0.09, code = [[
 	let w = vec2<f32>(tfbm(uv, 4.0, 4), tfbm(uv + 0.4, 4.0, 4)) * 0.09;
 	let c = tcells(uv + w, 5.0); let c2 = tcells(uv + w * 1.4 + 0.3, 13.0);

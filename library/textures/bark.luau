@@ -1,3 +1,4 @@
+-- Tree bark.
 return { size = 1024, relief = 0.045, code = [[
 	let w = tfbm(uv, 4.0, 4) * 0.05; let c = cells2p((uv + vec2<f32>(w, w * 0.3)) * vec2<f32>(22.0, 7.0), vec2<f32>(22.0, 7.0), 1.0); let n = tfbm(vec2<f32>(uv.x, uv.y * 0.25), 24.0, 5);
 	let k = smoothstep(0.0, 0.16, c.y); s.height = sat(k * (0.6 + 0.3 * c.z) + n * 0.25);

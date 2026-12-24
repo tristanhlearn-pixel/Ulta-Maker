@@ -1,1 +1,2 @@
+-- Weapon reload clicks.
 return { range = 50, volume = 0.7, layers = { { wave = "square", freq = 1500, length = 0.02, decay = 0.008, volume = 0.3, highpass = 900 }, { wave = "noise", length = 0.05, decay = 0.02, volume = 0.4, highpass = 1800, delay = 0.01 }, { wave = "square", freq = 900, length = 0.025, decay = 0.01, volume = 0.35, highpass = 500, delay = 0.38 }, { wave = "noise", length = 0.07, decay = 0.03, volume = 0.5, highpass = 1400, delay = 0.39 } } }

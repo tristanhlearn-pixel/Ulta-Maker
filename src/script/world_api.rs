@@ -704,7 +704,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         let mut hit = false;
         let mut names = vec!["color".to_string(), "alpha".into(), "rough".into(), "metal".into(), "emissive".into(), "wind".into()];
         for p in parts(w, e) {
-            let slot = w.get::<Slot>(p).map(|s| s.0.clone()).unwrap_or_default();
+            // What it shows now, which may not be what the model was made with.
+            let slot = w.get::<Shown>(p).map(|s| s.0.clone()).unwrap_or_default();
             let users: Vec<String> = w.resource::<assets::Assets_>().mat_specs.get(&slot).map(|s| s.uniforms.iter().map(|u| u.0.clone()).collect()).unwrap_or_default();
             let Some(m) = mat_of(w, p) else { continue };
             let u = users.iter().position(|n| *n == name);
