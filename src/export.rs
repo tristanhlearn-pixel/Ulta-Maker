@@ -208,30 +208,63 @@ fn windows(exe: &[u8], icon: &image::DynamicImage, info: &Info) -> Result<Vec<u8
 fn icons(exe: &[u8], icon: &image::DynamicImage, info: &Info, quiet: bool) -> Result<Vec<u8>, String> {
     let bad = |e: &dyn std::fmt::Display| format!("could not edit the Windows program: {e}");
     let mut im = editpe::Image::parse(exe).map_err(|e| bad(&e))?;
-    let mut r = im.resource_directory().cloned().unwrap_or_default();
-    r.set_main_icon(icon).map_err(|e| bad(&e))?;
-    let mut v = r.get_version_info().ok().flatten().unwrap_or_default();
+    use editpe::{ResourceData, ResourceDirectory, ResourceEntry, ResourceEntryName as Name, ResourceTable};
+    // Resources are found by kind, number and language. Every piece is padded to four bytes, because
+    // that is where Windows expects the next one to begin.
+    let put = |t: &mut ResourceTable, id: u32, data: Vec<u8>| {
+        let mut data = data;
+        data.resize(data.len().next_multiple_of(4), 0);
+        let mut d = ResourceData::default();
+        d.set_data(data);
+        let mut lang = ResourceTable::default();
+        lang.insert(Name::ID(0x0409), ResourceEntry::Data(d));
+        t.insert(Name::ID(id), ResourceEntry::Table(lang));
+    };
+    let (mut pictures, mut group, mut about, mut manifest) = (ResourceTable::default(), ResourceTable::default(), ResourceTable::default(), ResourceTable::default());
+    let sizes = [16u32, 24, 32, 48, 64, 128, 256];
+    let mut list: Vec<u8> = [0u16, 1, sizes.len() as u16].iter().flat_map(|v| v.to_le_bytes()).collect();
+    for (i, n) in sizes.into_iter().enumerate() {
+        let b = png(icon, n);
+        // A size of 256 is written as zero.
+        list.extend([n as u8, n as u8, 0, 0, 1, 0, 32, 0]);
+        list.extend((b.len().next_multiple_of(4) as u32).to_le_bytes());
+        list.extend((i as u16 + 1).to_le_bytes());
+        put(&mut pictures, i as u32 + 1, b);
+    }
+    put(&mut group, 1, list);
+    let mut v = editpe::VersionInfo::default();
     let n = info.version;
     let text = format!("{}.{}.{}.0", n[0], n[1], n[2]);
     v.info.file_version = editpe::types::VersionU32 { major: (n[0] as u32) << 16 | n[1] as u32, minor: (n[2] as u32) << 16 };
     v.info.product_version = v.info.file_version;
-    v.strings.clear();
+    // US English, Unicode.
+    v.vars.push(editpe::types::VersionU16 { major: 0x0409, minor: 0x04b0 });
     let mut t = editpe::VersionStringTable { key: "040904b0".into(), strings: Default::default() };
     for (k, s) in [("ProductName", info.title.as_str()), ("FileDescription", &info.title), ("FileVersion", &text), ("ProductVersion", &text)] { t.strings.insert(k.into(), s.into()); }
     v.strings.push(t);
-    r.set_version_info(&v).map_err(|e| bad(&e))?;
+    put(&mut about, 1, v.try_build().map_err(|e| bad(&e))?);
+    let mut m = include_bytes!("windows.manifest").to_vec();
+    // Padded with spaces: zeros would make it unreadable, and then Windows refuses to start the program.
+    m.resize(m.len().next_multiple_of(4), b' ');
+    put(&mut manifest, 1, m);
+    let mut r = ResourceDirectory::default();
+    for (kind, t) in [(3, pictures), (14, group), (16, about), (24, manifest)] { r.root_mut().insert(Name::ID(kind), ResourceEntry::Table(t)); }
     im.set_resource_directory(r).map_err(|e| bad(&e))?;
     if quiet { im.set_subsystem(2); }
     Ok(im.data().to_vec())
+}
+
+fn png(icon: &image::DynamicImage, n: u32) -> Vec<u8> {
+    let mut b = std::io::Cursor::new(Vec::new());
+    icon.resize_exact(n, n, image::imageops::FilterType::Lanczos3).write_to(&mut b, image::ImageFormat::Png).expect("encoding to memory");
+    b.into_inner()
 }
 
 /// Apple's icon file: a list of PNG pictures by size.
 fn icns(icon: &image::DynamicImage) -> Vec<u8> {
     let mut body = Vec::new();
     for (kind, n) in [(b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024)] {
-        let mut png = std::io::Cursor::new(Vec::new());
-        icon.resize_exact(n, n, image::imageops::FilterType::Lanczos3).write_to(&mut png, image::ImageFormat::Png).expect("encoding to memory");
-        let png = png.into_inner();
+        let png = png(icon, n);
         body.extend(kind);
         body.extend((png.len() as u32 + 8).to_be_bytes());
         body.extend(png);
