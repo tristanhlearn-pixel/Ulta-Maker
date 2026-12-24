@@ -1,7 +1,7 @@
 //! Procedural texture sets, evaluated on the GPU from WGSL and turned into mipmapped PBR maps.
 use crate::gpu::{self, Bind};
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::{ImageAddressMode, ImageSampler};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use rayon::prelude::*;
@@ -37,13 +37,15 @@ pub struct TexSet {
     pub emissive: Option<Handle<Image>>,
     pub size: UVec2,
     pub has_alpha: bool,
+    /// Stops at its edges instead of repeating.
+    pub clamp: bool,
     /// Mean linear albedo, for light baking.
     pub average: Vec3,
 }
 
 impl Default for TexSet {
     fn default() -> Self {
-        TexSet { albedo: None, normal: None, orm: None, emissive: None, size: UVec2::ZERO, has_alpha: false, average: Vec3::ONE }
+        TexSet { albedo: None, normal: None, orm: None, emissive: None, size: UVec2::ZERO, has_alpha: false, clamp: false, average: Vec3::ONE }
     }
 }
 
@@ -141,7 +143,7 @@ pub fn bake(world: &mut World, spec: &TexSpec) -> Result<TexSet, String> {
     let normal = (!flat).then(|| normals(&height, w, h, spec.relief, spec.clamp));
     let mut images = world.resource_mut::<Assets<Image>>();
     let mut add = |d: Vec<[u8; 4]>, srgb: bool| Some(images.add(image(d, w, h, srgb, spec.clamp)));
-    Ok(TexSet { albedo: add(albedo, true), normal: normal.and_then(|n| add(n, false)), orm: add(col(1), false), emissive: if glows { add(emissive, true) } else { None }, size: uvec2(w, h), has_alpha, average })
+    Ok(TexSet { albedo: add(albedo, true), normal: normal.and_then(|n| add(n, false)), orm: add(col(1), false), emissive: if glows { add(emissive, true) } else { None }, clamp: spec.clamp, size: uvec2(w, h), has_alpha, average })
 }
 
 /// Average colour in linear light.
@@ -216,8 +218,7 @@ pub fn image(data: Vec<[u8; 4]>, w: u32, h: u32, srgb: bool, clamp: bool) -> Ima
     let mut im = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm }, RenderAssetUsages::RENDER_WORLD);
     im.texture_descriptor.mip_level_count = mips;
     im.data = Some(all);
-    let mode = if clamp { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat };
-    im.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: mode, address_mode_v: mode, mag_filter: ImageFilterMode::Linear, min_filter: ImageFilterMode::Linear, mipmap_filter: ImageFilterMode::Linear, anisotropy_clamp: 8, ..Default::default() });
+    im.sampler = ImageSampler::Descriptor(crate::mat::sampler(if clamp { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat }));
     im
 }
 

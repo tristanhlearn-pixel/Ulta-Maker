@@ -29,9 +29,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
-/// The render layer Bevy puts the move, rotate and scale handles on.
-const HANDLES: usize = 15;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Hub,
@@ -214,8 +211,9 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
     app.add_plugins((EguiPlugin::default(), TransformGizmoPlugin));
     // Before any camera exists, or the first one would take the panels.
     app.world_mut().resource_mut::<EguiGlobalSettings>().auto_create_primary_context = false;
-    app.add_systems(Startup, |mut run: ResMut<Running>, cam: Query<Entity, With<MainCamera>>, mut c: Commands| {
+    app.add_systems(Startup, |mut run: ResMut<Running>, mut grip: ResMut<TransformGizmoSettings>, cam: Query<Entity, With<MainCamera>>, mut c: Commands| {
         run.0 = false;
+        grip.screen_scale_factor = 0.13;
         for e in &cam { c.entity(e).insert(TransformGizmoCamera); }
         // Panels get a camera of their own, laid over the scene: the scene's only covers the middle.
         c.spawn((
@@ -225,7 +223,7 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
     });
     if let Some(g) = game {
         // Let the window appear before a long load.
-        app.add_systems(First, move |w: &mut World, mut n: Local<u32>| { *n += 1; if *n == 5 { act(w, Act::Open(g.clone())); } });
+        app.add_systems(Last, move |w: &mut World, mut n: Local<u32>| { *n += 1; if *n == 5 { act(w, Act::Open(g.clone())); } });
     }
     app.add_systems(EguiPrimaryContextPass, draw);
     app.add_systems(Update, (keys, camera::fly, pick, link::serve, watch, record, assets::collect).chain());
@@ -266,6 +264,11 @@ fn draw(world: &mut World, params: &mut bevy::ecs::system::SystemState<EguiConte
 
 fn pause(world: &mut World, on: bool) {
     world.resource_mut::<Running>().0 = !on;
+    // Time spent loading must not be simulated in one jump, nor what was left of the last step.
+    world.resource_mut::<Time<Real>>().update();
+    let mut f = world.resource_mut::<Time<Fixed>>();
+    let left = f.overstep();
+    f.discard_overstep(left);
     let mut t = world.resource_mut::<Time<Virtual>>();
     if on { t.pause() } else { t.unpause() }
 }
@@ -674,8 +677,10 @@ fn keys(world: &mut World, params: &mut bevy::ecs::system::SystemState<EguiConte
     let typing = params.get_mut(world).is_ok_and(|mut c| c.ctx_mut().is_ok_and(|c| c.egui_wants_keyboard_input()));
     let k = world.resource::<ButtonInput<KeyCode>>().clone();
     let look = world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Right);
-    let ctrl = k.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
-    let shift = k.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    // A quick chord can begin and end within one slow frame.
+    let held = |l: &[KeyCode]| l.iter().any(|c| k.pressed(*c) || k.just_pressed(*c));
+    let ctrl = held(&[KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let shift = held(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let hit = |c| k.just_pressed(c);
     let (playing, fly, tab) = { let s = world.resource::<Studio>(); (s.playing, s.fly, s.tab) };
     let mut a = Vec::new();
@@ -705,6 +710,8 @@ fn pick(world: &mut World) {
     let alt = world.resource::<ButtonInput<KeyCode>>().any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     if s.page != Page::Edit || !s.fly || s.tab != 0 || !s.over_view || alt || !world.resource::<ButtonInput<MouseButton>>().just_pressed(MouseButton::Left) { return; }
     let selected = s.selected;
+    // The press was meant for a handle.
+    if world.resource::<bevy::gizmos::transform_gizmo::TransformGizmoState>().hovered_axis.is_some() { return; }
     let Some(p) = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world).ok().and_then(|w| w.cursor_position()) else { return };
     let Some(r) = ray(world, p) else { return };
     let best = trace(world, r.origin, *r.direction, None);
@@ -766,6 +773,7 @@ fn view_setup(world: &mut World) {
     if let Some((h, size, drawn)) = world.resource_mut::<Studio>().next.take() {
         if !drawn {
             world.entity_mut(cam).insert(bevy::camera::RenderTarget::Image(bevy::camera::ImageRenderTarget { handle: h.clone(), scale_factor: k }));
+            if let Some(mut p) = world.get_mut::<Projection>(cam) { p.set_changed(); }
             world.resource_mut::<Studio>().next = Some((h, size, true));
         } else {
             let mut tex = world.resource_mut::<bevy_egui::EguiUserTextures>();
@@ -790,11 +798,29 @@ fn view_setup(world: &mut World) {
         world.get_mut::<Camera>(cam).unwrap().is_active = on;
         crate::env::sky_probe(world, cam);
     }
-    // The handles come with a second camera, whose separate buffer would hide the scene. The main
-    // camera draws them instead.
-    let main = world.entity_mut(cam);
-    if !main.contains::<bevy::camera::visibility::RenderLayers>() { world.entity_mut(cam).insert((bevy::camera::visibility::RenderLayers::from_layers(&[0, HANDLES]), bevy::ui::IsDefaultUiCamera)); }
-    for (e, mut c) in world.query_filtered::<(Entity, &mut Camera), With<Camera3d>>().iter_mut(world) { if e != cam && c.is_active { c.is_active = false; } }
+    if world.get::<bevy::ui::IsDefaultUiCamera>(cam).is_none() { world.entity_mut(cam).insert(bevy::ui::IsDefaultUiCamera); }
+    // The handles come with a camera of their own. It draws over the finished picture, so they are never
+    // hidden by the object they move, nor touched by fog, bloom or anti-aliasing.
+    let target = world.get::<bevy::camera::RenderTarget>(cam).cloned();
+    let grip = on && world.resource::<Studio>().fly && world.resource::<Studio>().selected.is_some();
+    let lens = world.get::<Projection>(cam).cloned();
+    let fov = |p: Option<&Projection>| match p { Some(Projection::Perspective(p)) => Some((p.fov, p.near, p.aspect_ratio)), _ => None };
+    let others: Vec<Entity> = world.query_filtered::<Entity, With<Camera3d>>().iter(world).filter(|e| *e != cam).collect();
+    for e in others {
+        let mut c = world.get_mut::<Camera>(e).unwrap();
+        if c.is_active != grip { c.is_active = grip; }
+        if matches!(c.clear_color, ClearColorConfig::Default) {
+            c.clear_color = ClearColorConfig::Custom(Color::NONE);
+            c.output_mode = CameraOutputMode::Write { blend_state: Some(BlendState::ALPHA_BLENDING), clear_color: ClearColorConfig::None };
+            world.entity_mut(e).insert((Msaa::Sample4, bevy::core_pipeline::tonemapping::Tonemapping::None));
+        }
+        if let Some(l) = &lens && fov(Some(l)) != fov(world.get::<Projection>(e)) { world.entity_mut(e).insert(l.clone()); }
+        if let Some(t) = &target && world.get::<bevy::camera::RenderTarget>(e).and_then(|t| t.as_image()) != t.as_image() {
+            world.entity_mut(e).insert(t.clone());
+            // Bevy measures a new target only when something else about the camera changes too.
+            if let Some(mut p) = world.get_mut::<Projection>(e) { p.set_changed(); }
+        }
+    }
 }
 
 /// Everything that asks the window for the pointer means the scene, not the panels around it. During

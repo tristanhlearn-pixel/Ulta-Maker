@@ -79,6 +79,10 @@ fn main() {
             match export::command(&root, &a[1..]) { Ok(t) => print!("{t}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
             return;
         }
+        Some("package") => {
+            match export::package(&PathBuf::from(arg(1).unwrap_or_default()), &PathBuf::from(arg(2).unwrap_or("dist".into()))) { Ok(t) => print!("{t}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
+            return;
+        }
         Some("edit") => return app::run_studio(&root, arg(1), arg(2)),
         Some("exec") => ("exec", with_game(json!({"code": arg(2).unwrap_or_default()}))),
         Some("look") => ("look", with_game(parse(arg(2)))),

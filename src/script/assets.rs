@@ -111,7 +111,7 @@ pub fn build_texture(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Te
     }
     let clamp = o.flag("clamp", false)?;
     let relief = o.f("relief", 0.02)?;
-    let mut set = TexSet { size, ..default() };
+    let mut set = TexSet { size, clamp, ..default() };
     if let Some(code) = o.s("code")? {
         let uniforms = uniforms(o.get("uniforms")?, what, 16)?;
         let mut inputs = Vec::new();
@@ -220,11 +220,12 @@ pub fn material_spec(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Ma
                     // "bricks:normal" picks one map of a set.
                     let (id, map) = s.rsplit_once(':').unwrap_or((&s, "albedo"));
                     let set = texture(world, id)?;
-                    match map { "albedo" => set.albedo, "normal" | "height" => set.normal, "orm" => set.orm, "emissive" => set.emissive, m => return err(unknown(&format!("{what} texture map"), m, ["albedo", "normal", "height", "orm", "emissive"].into_iter())) }.ok_or_else(|| LuaError::runtime(format!("{what}: texture `{id}` has no {map} map")))?
+                    let h = match map { "albedo" => set.albedo, "normal" | "height" => set.normal, "orm" => set.orm, "emissive" => set.emissive, m => return err(unknown(&format!("{what} texture map"), m, ["albedo", "normal", "height", "orm", "emissive"].into_iter())) }.ok_or_else(|| LuaError::runtime(format!("{what}: texture `{id}` has no {map} map")))?;
+                    (h, set.clamp)
                 }
                 v => return err(format!("{what}: textures.{k} must be a texture name, got {}", describe(v))),
             };
-            textures.push((k, h));
+            textures.push((k, h.0, h.1));
         }
         textures.sort_by(|a, b| a.0.cmp(&b.0));
         if textures.len() > mat::MAX_USER_TEXTURES {

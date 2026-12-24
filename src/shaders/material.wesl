@@ -5,7 +5,6 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
     pbr_types, pbr_functions,
-    pbr_fragment::pbr_input_from_standard_material,
 };
 import bevy_pbr::decal::clustered::apply_decals;
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
@@ -23,12 +22,19 @@ import bevy_pbr::render::forward_io::{Vertex, VertexOutput, FragmentOutput, deco
 import bevy_pbr::render::mesh_view_bindings::globals as view_globals;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing};
+@if(!PREPASS_PIPELINE && SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
+@if(!PREPASS_PIPELINE && SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::ssao::utils::ssao_multibounce;
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(!PREPASS_PIPELINE && DEPTH_PREPASS)
 import bevy_pbr::prepass::utils::prepass_depth;
 @if(!PREPASS_PIPELINE && DEPTH_PREPASS)
 import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
+
+@if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE)
+import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 
 @if(PREPASS_PIPELINE)
 @group(0) @binding(1) var<uniform> prepass_globals: Globals;
@@ -38,34 +44,33 @@ struct UltraParams {
     surf: vec4<f32>,      // roughness, metallic, normal strength, ao strength
     map: vec4<f32>,       // texture size (m), triplanar, parallax depth (m), anti-tiling
     emissive: vec4<f32>,  // colour, wind
-    flags: vec4<u32>,     // which maps exist, unlit, screen-door fade, unused
+    flags: vec4<u32>,     // which maps exist, unlit, screen-door fade, Bevy's material flags
+    absorb: vec4<f32>,    // colour light turns inside, over which distance
+    more: vec4<f32>,      // refraction index, anisotropy, its direction
     user: array<vec4<f32>, 16>,
 };
 
 @if(BINDLESS) {
-struct UltraBindings { data: u32, T0: u32, S0: u32, T1: u32, S1: u32, T2: u32, S2: u32, T3: u32, S3: u32, T4: u32, S4: u32, T5: u32, T6: u32, T7: u32, T8: u32, T9: u32, T10: u32, T11: u32 };
+struct UltraBindings { data: u32, wrap_image: u32, wrap: u32, edge_image: u32, edge: u32, T0: u32, T1: u32, T2: u32, T3: u32, T4: u32, T5: u32, T6: u32, T7: u32, T8: u32, T9: u32, T10: u32, T11: u32 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> ultra_indices: array<UltraBindings>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> ultra_array: array<UltraParams>;
 }
 @if(!BINDLESS) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> ultra_params: UltraParams;
-@group(constants::MATERIAL_BIND_GROUP) @binding(51) var ut0: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(52) var us0: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(53) var ut1: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(54) var us1: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(55) var ut2: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(56) var us2: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(57) var ut3: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(58) var us3: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(52) var us_wrap: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(54) var us_edge: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(55) var ut0: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(56) var ut1: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(57) var ut2: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(58) var ut3: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(59) var ut4: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(60) var us4: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(61) var ut5: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(62) var ut6: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(63) var ut7: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(64) var ut8: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(65) var ut9: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(66) var ut10: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(67) var ut11: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(60) var ut5: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(61) var ut6: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(62) var ut7: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(63) var ut8: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(64) var ut9: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(65) var ut10: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(66) var ut11: texture_2d<f32>;
 }
 
 var<private> g_slot: u32;
@@ -134,6 +139,26 @@ fn behind(c: Ctx) -> f32 {
     return (here - scene) * c.dist / max(-here, 0.001);
 }
     return 1000.0;
+}
+
+/// The picture behind this surface, for heat haze, force fields, cloaks and refraction. `offset` bends
+/// it, in screen heights; `blur` runs from 0 to 1. Colours are final: use them with `s.unlit = true`.
+fn scene(c: Ctx, offset: vec2<f32>, blur: f32) -> vec3<f32> {
+@if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE) {
+    let size = view.viewport.zw;
+    let uv = clamp((c.frag.xy - view.viewport.xy) / size + offset * vec2<f32>(size.y / size.x, -1.0), vec2<f32>(0.001), vec2<f32>(0.999));
+    if blur <= 0.0 { return textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb; }
+    // Rings of samples, turned per pixel so that the steps between them dissolve into fine grain.
+    var sum = vec3<f32>(0.0);
+    let turn = rot2(hash21(c.frag.xy) * TAU);
+    for (var i = 0; i < 12; i++) {
+        let a = f32(i) * 2.39996; let r = sqrt((f32(i) + 0.5) / 12.0) * blur * 0.05;
+        let o = turn * vec2<f32>(cos(a), sin(a)) * r;
+        sum += textureSampleLevel(view_transmission_texture, view_transmission_sampler, clamp(uv + o * vec2<f32>(size.y / size.x, 1.0), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+    }
+    return sum / 12.0;
+}
+    return vec3<f32>(0.0);
 }
 
 //@FUNCTIONS
@@ -398,7 +423,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let c = make_ctx(in, is_front);
     var s = eval_surface(c);
     alpha_test(s.alpha);
-    var pbr = pbr_input_from_standard_material(in, is_front);
+    let P = params();
+    var pbr = pbr_types::pbr_input_new();
+    pbr.flags = mesh[in.instance_index].flags;
+    pbr.is_orthographic = view.clip_from_view[3].w == 1.0;
+    pbr.V = c.view;
+    pbr.frag_coord = in.position;
+    pbr.world_position = in.world_position;
+    pbr.material.flags = P.flags.w;
+    pbr.material.ior = P.more.x;
+    pbr.material.attenuation_color = vec4<f32>(P.absorb.rgb, 1.0);
+    pbr.material.attenuation_distance = P.absorb.w;
     pbr.material.base_color = vec4<f32>(s.albedo, s.alpha);
     pbr.material.perceptual_roughness = s.rough;
     pbr.material.metallic = s.metal;
@@ -414,8 +449,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.N = s.normal;
     pbr.clearcoat_N = c.wnormal;
     pbr.world_normal = c.wnormal;
-    pbr.diffuse_occlusion = min(pbr.diffuse_occlusion, vec3<f32>(s.ao));
-    pbr.specular_occlusion = min(pbr.specular_occlusion, sat(s.ao * 1.2));
+    pbr.diffuse_occlusion = vec3<f32>(s.ao);
+    pbr.specular_occlusion = sat(s.ao * 1.2);
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+    let ssao = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0).r;
+    pbr.diffuse_occlusion = min(pbr.diffuse_occlusion, ssao_multibounce(ssao, s.albedo));
+    // Lagarde and de Rousiers 2014, "Moving Frostbite to Physically Based Rendering"
+    let r2 = s.rough * s.rough;
+    let nv = max(dot(s.normal, c.view), 0.0001);
+    pbr.specular_occlusion = min(pbr.specular_occlusion, sat(pow(nv + ssao, exp2(-16.0 * r2 - 1.0)) - 1.0 + ssao));
+}
+@if(STANDARD_MATERIAL_ANISOTROPY) {
+    // Highlights stretch along the texture, or around the shape where there are no coordinates.
+    let tb = cotangent(c.wnormal, c.wpos, c.uv);
+    let flat_uv = dot(tb[0], tb[0]) < 0.25;
+    let t0 = select(tb[0], cross(c.wnormal, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(c.wnormal.y) > 0.99)), flat_uv);
+    let t1 = select(tb[1], cross(c.wnormal, t0), flat_uv);
+    let T = normalize(t0 * P.more.z + t1 * P.more.w);
+    pbr.anisotropy_strength = P.more.y;
+    pbr.anisotropy_T = T;
+    pbr.anisotropy_B = normalize(cross(s.normal, T));
+}
     apply_decals(&pbr);
     var color: vec4<f32>;
     if s.unlit { color = vec4<f32>(pbr.material.base_color.rgb + s.emissive * view.exposure, s.alpha); } else { color = apply_pbr_lighting(pbr); }

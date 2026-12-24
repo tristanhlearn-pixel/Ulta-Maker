@@ -134,7 +134,8 @@ local function wrap(id, name)
 end
 
 function Entity:destroy()
-	if byId[self.id] ~= self then return end
+	-- "Clear everything" loops meet the camera too; without it nothing could be drawn again.
+	if byId[self.id] ~= self or self == world.camera then return end
 	for _, c in rawget(self, "_children") or {} do c:destroy() end
 	for _, s in rawget(self, "_scripts") or {} do
 		s._dead = true

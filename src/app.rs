@@ -21,13 +21,25 @@ pub struct Root(pub PathBuf);
 
 pub const TICK: f64 = 1.0 / 60.0;
 
+/// Graphics settings. `ULTRA_LIMITS=low` pretends to be an older Mac, the strictest machine the engine
+/// runs on, so that tests on any computer notice shaders it would refuse.
+fn graphics() -> bevy::render::settings::WgpuSettings {
+    use bevy::render::settings::{WgpuFeatures, WgpuLimits, WgpuSettings};
+    let mut s = WgpuSettings::default();
+    if std::env::var("ULTRA_LIMITS").as_deref() == Ok("low") {
+        s.constrained_limits = Some(WgpuLimits { max_samplers_per_shader_stage: 16, max_sampled_textures_per_shader_stage: 128, ..WgpuLimits::unlimited() });
+        s.disabled_features = Some(WgpuFeatures::TEXTURE_BINDING_ARRAY | WgpuFeatures::BUFFER_BINDING_ARRAY | WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+    }
+    s
+}
+
 pub fn build(mode: Mode, root: &Path, title: &str) -> App {
     let mut app = App::new();
     let headless = mode == Mode::Headless;
     let window = Window { title: title.into(), resolution: WindowResolution::new(1600, 900), present_mode: PresentMode::AutoVsync, ..default() };
     let mut plugins = DefaultPlugins
         .set(WindowPlugin { primary_window: (!headless).then_some(window), exit_condition: if headless { ExitCondition::DontExit } else { ExitCondition::OnAllClosed }, ..default() })
-        .set(RenderPlugin::default())
+        .set(RenderPlugin { render_creation: graphics().into(), ..default() })
         .set(bevy::log::LogPlugin { custom_layer: logs::layer, fmt_layer: |_| Some(Box::new(bevy::log::tracing_subscriber::fmt::Layer::default().without_time().with_writer(std::io::stderr))), filter: std::env::var("ULTRA_LOG").unwrap_or("error,ultra=warn".into()), ..default() })
         .set(AssetPlugin { file_path: root.display().to_string(), ..default() });
     if headless {
@@ -42,7 +54,7 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
         // buffer is always readable.
         depth_texture_usages: (bevy::render::render_resource::TextureUsages::RENDER_ATTACHMENT | bevy::render::render_resource::TextureUsages::TEXTURE_BINDING).into(),
         ..default()
-    }, Projection::Perspective(PerspectiveProjection { fov: 60f32.to_radians(), near: 0.05, far: 20_000.0, ..default() }), Transform::from_xyz(0.0, 2.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    }, bevy::pbr::ScreenSpaceTransmission::default(), Projection::Perspective(PerspectiveProjection { fov: 60f32.to_radians(), near: 0.05, far: 20_000.0, ..default() }), Transform::from_xyz(0.0, 2.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     if headless {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO)).insert_resource(crate::terrain::Blocking);
     }
@@ -109,13 +121,15 @@ fn start(root: &Path, game: String, scene: Option<String>, bundle: Option<(std::
                 p.spawn((Text::new("Loading. The first start builds everything and takes longest."), TextFont { font_size: FontSize::Px(17.0), ..default() }, TextColor(Color::srgb(0.55, 0.55, 0.53))));
             });
     });
-    app.add_systems(First, move |w: &mut World, mut frame: Local<u32>| {
+    app.add_systems(Last, move |w: &mut World, mut frame: Local<u32>| {
         *frame += 1;
         // A few frames get the text onto the screen.
         if *frame == 6 {
             if let Err(e) = script::load_game(w, &game, scene.as_deref()) {
                 logs::push("error", e);
             }
+            // The seconds spent loading are not part of the game.
+            w.resource_mut::<Time<Real>>().update();
         } else if *frame == 9 {
             let old: Vec<Entity> = w.query_filtered::<Entity, With<Loading>>().iter(w).collect();
             old.into_iter().for_each(|e| { w.despawn(e); });

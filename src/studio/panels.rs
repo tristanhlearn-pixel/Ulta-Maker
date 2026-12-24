@@ -21,11 +21,12 @@ pub fn ui(world: &mut World, s: &mut Studio, full: &mut egui::Ui, acts: &mut Vec
     egui::Panel::bottom("bottom").default_size(238.0).size_range(120.0..=600.0).resizable(true).show(full, |ui| fixed(ui, |ui| bottom(s, ui, acts, &link_context(world, s))));
     if editing {
         egui::Panel::left("tree").default_size(210.0).size_range(140.0..=420.0).resizable(true).show(full, |ui| fixed(ui, |ui| tree(world, s, ui, acts)));
-        egui::Panel::right("props").default_size(290.0).size_range(220.0..=480.0).resizable(true).show(full, |ui| {
+        // An open file has a preview there instead.
+        if s.tab == 0 { egui::Panel::right("props").default_size(290.0).size_range(220.0..=480.0).resizable(true).show(full, |ui| {
             fixed(ui, |ui| { egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 if s.selected.is_some() { inspector(world, s, ui, acts); } else { scenery(s, ui, acts); }
             }); });
-        });
+        }); }
     }
     let frame = egui::Frame::NONE.fill(theme::BG);
     egui::CentralPanel::default().frame(frame).show(full, |ui| {

@@ -709,7 +709,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let Some(m) = mat_of(w, p) else { continue };
             let u = users.iter().position(|n| *n == name);
             names.extend(users);
-            mat::edit(w, &m, |_, q| {
+            mat::edit(w, &m, |q| {
                 // Parts whose material lacks the value are left alone.
                 hit |= u.is_some() || matches!(name.as_str(), "color" | "alpha" | "rough" | "metal" | "emissive" | "wind");
                 match (name.as_str(), u) {

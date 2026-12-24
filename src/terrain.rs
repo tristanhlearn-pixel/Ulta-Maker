@@ -374,8 +374,8 @@ fn step(w: &mut World, t: &mut Terrain, block: bool) -> Result<bool, String> {
         // Untouched uniforms must not re-upload the material.
         let mut same = true;
         let v = eye.extend(0.0);
-        if let Mat::Warp(h) = m { same = w.resource::<Assets<mat::WarpMat>>().get(h).is_some_and(|m| m.extension.params.user[slot].distance(v) < 0.02); }
-        if !same { mat::edit(w, m, |_, p| p.user[slot] = v); }
+        if let Mat::Warp(h) = m { same = w.resource::<Assets<mat::WarpMat>>().get(h).is_some_and(|m| m.params.user[slot].distance(v) < 0.02); }
+        if !same { mat::edit(w, m, |p| p.user[slot] = v); }
     }
 
     // Finished height tiles.

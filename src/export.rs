@@ -191,6 +191,10 @@ fn rounded(mut im: image::RgbaImage) -> image::RgbaImage {
 
 /// Gives a Windows program its icon and name, and stops it from opening a console window.
 fn windows(exe: &[u8], icon: &image::DynamicImage, info: &Info) -> Result<Vec<u8>, String> {
+    icons(exe, icon, info, true)
+}
+
+fn icons(exe: &[u8], icon: &image::DynamicImage, info: &Info, quiet: bool) -> Result<Vec<u8>, String> {
     let bad = |e: &dyn std::fmt::Display| format!("could not edit the Windows program: {e}");
     let mut im = editpe::Image::parse(exe).map_err(|e| bad(&e))?;
     let mut r = im.resource_directory().cloned().unwrap_or_default();
@@ -206,7 +210,7 @@ fn windows(exe: &[u8], icon: &image::DynamicImage, info: &Info) -> Result<Vec<u8
     v.strings.push(t);
     r.set_version_info(&v).map_err(|e| bad(&e))?;
     im.set_resource_directory(r).map_err(|e| bad(&e))?;
-    im.set_subsystem(2);
+    if quiet { im.set_subsystem(2); }
     Ok(im.data().to_vec())
 }
 
@@ -227,11 +231,20 @@ fn icns(icon: &image::DynamicImage) -> Vec<u8> {
     out
 }
 
-fn mac(dir: &Path, safe: &str, game: &str, info: &Info, exe: &[u8], data: &[u8], icon: &image::DynamicImage) -> std::io::Result<PathBuf> {
+/// What macOS reads to know an application.
+fn plist(title: &str, id: &str, exe: &str, info: &Info, kind: &str) -> String {
     let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let v = format!("{}.{}.{}", info.version[0], info.version[1], info.version[2]);
+    let mut t = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n");
+    for (k, x) in [("CFBundleName", title), ("CFBundleDisplayName", title), ("CFBundleIdentifier", id), ("CFBundleExecutable", exe), ("CFBundleIconFile", "icon"), ("CFBundlePackageType", "APPL"), ("CFBundleVersion", &v), ("CFBundleShortVersionString", &v), ("LSMinimumSystemVersion", "11.0"), ("LSApplicationCategoryType", kind)] {
+        t += &format!("<key>{k}</key><string>{}</string>\n", xml(x));
+    }
+    t + "<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
+}
+
+fn mac(dir: &Path, safe: &str, game: &str, info: &Info, exe: &[u8], data: &[u8], icon: &image::DynamicImage) -> std::io::Result<PathBuf> {
     let id: String = game.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
-    let plist = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{t}</string>\n<key>CFBundleDisplayName</key><string>{t}</string>\n<key>CFBundleIdentifier</key><string>game.ultramaker.{id}</string>\n<key>CFBundleExecutable</key><string>{id}</string>\n<key>CFBundleIconFile</key><string>icon</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleVersion</key><string>{v}</string>\n<key>CFBundleShortVersionString</key><string>{v}</string>\n<key>LSMinimumSystemVersion</key><string>11.0</string>\n<key>NSHighResolutionCapable</key><true/>\n<key>LSApplicationCategoryType</key><string>public.app-category.games</string>\n</dict></plist>\n", t = xml(&info.title));
+    let plist = plist(&info.title, &format!("game.ultramaker.{id}"), &id, info, "public.app-category.games");
     let mut payload = Vec::new();
     pack::attach(&mut payload, data)?;
     let app = format!("{safe}.app");
@@ -254,6 +267,42 @@ fn mac(dir: &Path, safe: &str, game: &str, info: &Info, exe: &[u8], data: &[u8],
     for (n, b, x) in &files { z.add(n, b, *x)?; }
     z.finish()?.flush()?;
     Ok(f)
+}
+
+/// Assembles the downloads of Ultra Maker itself from the program built on each system. Every one of
+/// them carries the other two, so that a game can be exported for all systems from any of them.
+/// `ultra package <folder with windows.exe, mac and linux> <folder>`
+pub fn package(from: &Path, to: &Path) -> Result<String, String> {
+    let io = |e: std::io::Error| format!("could not package: {e}");
+    let read = |n: &str| fs::read(from.join(n)).map_err(|e| format!("{}: {e}", from.join(n).display()));
+    let (win, osx, lin) = (read("windows.exe")?, read("mac")?, read("linux")?);
+    let icon = image::load_from_memory(include_bytes!("icon.png")).expect("built-in icon");
+    let mut info = Info { title: "Ultra Maker".into(), version: [0; 3] };
+    for (i, n) in env!("CARGO_PKG_VERSION").split('.').take(3).enumerate() { info.version[i] = n.parse().unwrap_or(0); }
+    let gz = |b: &[u8]| -> std::io::Result<Vec<u8>> { let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best()); e.write_all(b)?; e.finish() };
+    let all = [("windows", gz(&win).map_err(io)?), ("mac", gz(&osx).map_err(io)?), ("linux", gz(&lin).map_err(io)?)];
+    fs::create_dir_all(to).map_err(io)?;
+    // Keeps its console: the same program is also the command line tool.
+    let win = icons(&win, &icon, &info, false)?;
+    let plist = plist("Ultra Maker", "com.ultramaker.app", "ultra", &info, "public.app-category.developer-tools");
+    let m = "Ultra Maker.app/Contents";
+    let sets: [(&str, &str, String, Vec<(String, &[u8], bool)>); 3] = [
+        ("Windows", "windows", "Ultra Maker/players".into(), vec![("Ultra Maker/Ultra Maker.exe".into(), &win, true)]),
+        ("Mac", "mac", format!("{m}/Resources/players"), vec![(format!("{m}/Info.plist"), plist.as_bytes(), false), (format!("{m}/MacOS/ultra"), &osx, true)]),
+        ("Linux", "linux", "Ultra Maker/players".into(), vec![("Ultra Maker/ultra-maker".into(), &lin, true)]),
+    ];
+    let icns = icns(&icon);
+    let mut said = String::new();
+    for (name, own, players, files) in sets {
+        let f = to.join(format!("Ultra-Maker-{name}.zip"));
+        let mut z = Zip::new(std::io::BufWriter::new(fs::File::create(&f).map_err(io)?));
+        for (n, b, x) in files { z.add(&n, b, x).map_err(io)?; }
+        if name == "Mac" { z.add(&format!("{m}/Resources/icon.icns"), &icns, false).map_err(io)?; }
+        for (t, b) in &all { if *t != own { z.add(&format!("{players}/{t}.gz"), b, false).map_err(io)?; } }
+        z.finish().and_then(|mut w| w.flush()).map_err(io)?;
+        said += &format!("{} ({:.0} MB)\n", f.display(), fs::metadata(&f).map_err(io)?.len() as f64 / 1e6);
+    }
+    Ok(said)
 }
 
 /// The command line form: `ultra export <game> [windows mac linux all] [folder]`.

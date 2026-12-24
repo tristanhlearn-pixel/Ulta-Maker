@@ -20,8 +20,7 @@ path = "src/main.rs"
 ugeo = { path = "crates/ugeo" }
 bevy = { version = "0.20.1", default-features = false, features = [
   "3d", "ui", "audio", "wav", "mp3", "jpeg", "hdr", "exr", "webp", "bluenoise_texture",
-  "dfg_lut", "pbr_clustered_decals", "pbr_transmission_textures", "pbr_specular_textures",
-  "area_light_luts", "pbr_anisotropy_texture", "pbr_multi_layer_material_textures", "pbr_light_textures",
+  "dfg_lut", "pbr_clustered_decals", "area_light_luts",
   "experimental_pbr_pcss", "system_font_discovery", "free_camera", "bevy_gizmos_render",
 ] }
 avian3d = { version = "0.8", features = ["serialize"] }

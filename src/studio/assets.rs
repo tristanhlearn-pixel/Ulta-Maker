@@ -121,7 +121,7 @@ pub fn preview(s: &mut Studio, i: usize) {
     let mut a = json!({"game": g, "asset": t.id});
     if t.knobs.iter().any(|k| k.1 != k.2) { a["params"] = Value::Object(t.knobs.iter().filter(|k| k.1 != k.2).map(|k| (k.0.clone(), json!(k.1))).collect()); }
     match t.kind() {
-        "models" | "prefabs" => { a["views"] = json!(["three-quarter"]); a["size"] = json!([900, 700]); }
+        "models" | "prefabs" => { a["thumb"] = json!(true); a["size"] = json!([900, 700]); }
         "fx" => { a["frames"] = json!(6); a["size"] = json!([420, 340]); }
         "materials" => a["size"] = json!([960, 640]),
         _ => {}
@@ -175,7 +175,7 @@ pub fn collect(mut ctx: EguiContexts, mut s: ResMut<Studio>) {
             t.busy = false;
             // Keep the last good picture while an error is being fixed.
             if let Some(p) = pic { t.shot = Some(p); }
-            t.note = (!text.is_empty()).then_some((text, bad));
+            t.note = (!text.is_empty()).then(|| if bad { (text, true) } else { (facts(&text), false) });
         } else if let Some(g) = id.strip_prefix("game ") {
             if let Some(b) = bytes.filter(|_| !bad) {
                 let f = cover(&s.root, g);
@@ -187,6 +187,16 @@ pub fn collect(mut ctx: EguiContexts, mut s: ResMut<Studio>) {
             s.thumbs.insert(id, pic);
         }
     }
+}
+
+/// Turns a model's description, `{tris = 1200, size = vec3(1, 2, 3), ...}`, into a sentence.
+fn facts(t: &str) -> String {
+    let after = |k: &str| t.split_once(k).map(|(_, r)| r);
+    let num = |r: &str| r.chars().take_while(|c| c.is_ascii_digit()).collect::<String>();
+    let (Some(n), Some(z)) = (after("tris = "), after("size = vec3(")) else { return t.into() };
+    let size: Vec<String> = z.split(')').next().unwrap_or("").split(',').map(|v| format!("{:.2}", v.trim().parse::<f32>().unwrap_or(0.0))).collect();
+    let lods = after("lods = {").map_or(1, |r| r.split('}').next().unwrap_or("").split(',').count());
+    format!("{} triangles, {} levels of detail\n{} m", num(n), lods, size.join(" x "))
 }
 
 const STARTERS: &str = "docs/starters";
