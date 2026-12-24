@@ -508,7 +508,7 @@ pub fn hint(s: &Studio) -> String {
             let call = l.rfind(':').map_or("", |i| &l[i + 1..]);
             format!("{call}     {}, click to finish, Esc to cancel{}{}", if d.tool == Tool::Cut { "point at the shape" } else { "move the mouse" }, if matches!(d.tool, Tool::Extrude | Tool::Inset | Tool::Bevel) { "" } else { ", X Y Z for one direction" }, ", Ctrl for steps")
         }
-        None => "Click faces     Shift adds     E extrude   I inset   B round edges   G move   R turn   S scale   C cut   X delete   A all     Right mouse looks around".into(),
+        None => "Click faces     Shift adds     E extrude   I inset   B round edges   G move   R turn   S scale   C cut   X delete   A all     Right mouse turns, middle slides, wheel zooms".into(),
     }
 }
 
