@@ -1146,8 +1146,7 @@ local WEATHER = {
 	snow = { snow = 0.5, cover = 0.85, storm = 0.2, fog = 0.004 }, blizzard = { snow = 1, cover = 0.97, storm = 0.4, wind = vec3(9, 0, 3), fog = 0.03 },
 }
 local weatherKeys = set("rain", "snow", "cover", "storm", "fog", "lightning", "wind", "over", "sound", "clouds", "wet", "lie")
-local sky
-world.weatherNow = nil
+local sky, skyTick
 function world.weather(what)
 	local t = what
 	if type(what) == "string" then t = WEATHER[what] if not t then local l = {} for k in WEATHER do table.insert(l, k) end table.sort(l) error(E.unknown("weather", what, l), 2) end end
@@ -1170,8 +1169,10 @@ function world.weather(what)
 		sky.wet, sky.lie, sky.over = sky.wetGoal, sky.lieGoal, 0
 	end
 	sky.due = 0
+	-- What is there at once can also be seen at once, before any time has passed.
+	if sky.over == 0 then skyTick(0) end
 end
-local function skyTick(dt)
+function skyTick(dt)
 	local s = sky
 	if not s then return end
 	local n, g = s.now, s.goal

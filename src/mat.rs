@@ -36,8 +36,19 @@ pub struct UltraKey {
     anisotropy: bool,
     subsurface: bool,
     transmission: bool,
+    weather: bool,
     cull: Option<Face>,
     depth_bias: i32,
+}
+
+/// Whether the scene has had any weather. Code for wet and snowy surfaces is only compiled in once it has.
+static WEATHER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_weather(w: &mut World, on: bool) {
+    if WEATHER.swap(on, std::sync::atomic::Ordering::Relaxed) == on { return; }
+    // Every material looks for its pipelines again.
+    if let Some(mut a) = w.get_resource_mut::<Assets<SolidMat>>() { a.iter_mut().for_each(|(_, mut m)| { let _ = &mut *m; }); }
+    if let Some(mut a) = w.get_resource_mut::<Assets<WarpMat>>() { a.iter_mut().for_each(|(_, mut m)| { let _ = &mut *m; }); }
 }
 
 /// Materials with identical code share one shader, and therefore pipelines and batches.
@@ -101,7 +112,7 @@ macro_rules! material {
         }
         impl From<&$name> for UltraKey {
             fn from(e: &$name) -> Self {
-                e.key
+                UltraKey { weather: WEATHER.load(std::sync::atomic::Ordering::Relaxed) && e.params.flags.y & 2 == 0, ..e.key }
             }
         }
         impl Material for $name {
@@ -143,6 +154,7 @@ fn specialize(d: &mut RenderPipelineDescriptor, k: UltraKey, mesh: MeshPipelineK
         if let Some(f) = &mut d.fragment { f.shader = s; }
     }
     if let Some(f) = &mut d.fragment {
+        if k.weather { f.shader_defs.push("ULTRA_WEATHER".into()); }
         let behind = k.transmission && mesh.contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE);
         for (on, name) in [(k.clearcoat, "CLEARCOAT"), (k.anisotropy, "ANISOTROPY"), (k.subsurface, "DIFFUSE_TRANSMISSION"), (behind, "SPECULAR_TRANSMISSION"), (k.subsurface || behind, "DIFFUSE_OR_SPECULAR_TRANSMISSION")] {
             if on { f.shader_defs.push(format!("STANDARD_MATERIAL_{name}").into()); }
@@ -274,7 +286,7 @@ impl MatSpec {
             surf: vec4(self.rough, self.metal, self.normal, self.ao),
             map: vec4(self.size, self.triplanar as u32 as f32, self.parallax, self.untile),
             emissive: self.emissive.extend(self.wind),
-            flags: uvec4(flags, self.unlit as u32 | (!self.weather || self.unlit || self.transmission > 0.0 || !matches!(self.blend, Blend::Opaque | Blend::Clip)) as u32 * 2, self.own_space as u32, std),
+            flags: uvec4(flags, self.unlit as u32 | !self.weathers() as u32 * 2, self.own_space as u32, std),
             absorb: self.absorb.map_or(Vec4::ONE, |a| a.0.extend(a.1)),
             more: vec4(self.ior, self.anisotropy, turn.x, turn.y),
             user,
@@ -302,6 +314,11 @@ impl MatSpec {
         }
     }
 
+    /// Whether it gets wet and snowed on.
+    fn weathers(&self) -> bool {
+        self.weather && !self.unlit && self.transmission <= 0.0 && matches!(self.blend, Blend::Opaque | Blend::Clip)
+    }
+
     fn key(&self, shader: u64) -> UltraKey {
         // Shader code may switch these on by itself, so it counts as using them.
         let sets = |f: &str| self.surface.contains(f);
@@ -311,6 +328,7 @@ impl MatSpec {
             anisotropy: self.anisotropy != 0.0,
             subsurface: self.subsurface > 0.0 || sets("s.subsurface"),
             transmission: self.transmission > 0.0 || sets("s.transmission") || self.sees_behind(),
+            weather: false,
             cull: if self.double_sided { None } else { self.cull },
             depth_bias: self.depth_bias as i32,
         }

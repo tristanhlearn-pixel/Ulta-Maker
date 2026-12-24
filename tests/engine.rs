@@ -1,6 +1,7 @@
 //! Runs the real engine binary the way an agent does. Needs a Vulkan, Metal or DX12 device; a
 //! software one such as lavapipe is enough.
 use serde_json::{Value, json};
+use base64::Engine as _;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -243,6 +244,30 @@ fn everything_draws_within_the_limits_of_older_macs() {
     let shot = |e: &mut Engine, m: &str| e.ok("look", json!({"asset": m, "size": [96, 64]}))["images"][0].as_str().unwrap().to_string();
     e.ok("exec", json!({"code": "world.material('yellow_paint', { color = 'gold' })"}));
     assert!(shot(&mut e, "materials/gold") != shot(&mut e, "materials/yellow_paint"));
+}
+
+/// Snow lies on open ground and not under a roof, and all of it draws within the limits of older Macs.
+#[test]
+fn weather_stays_outside() {
+    let d = project(&[]);
+    let mut e = Engine::with(d.path(), "low");
+    e.ok("project", json!({"action": "new", "game": "w", "template": "empty"}));
+    e.ok("files", json!({"action": "write", "look": false, "files": {"scenes/hut.luau": "return { env = { sunElevation = 50, sunAzimuth = 200 }, build = function(world) world.spawn({ model = geo.box(60, 1, 60), pos = vec3(0, -0.5, 0), material = '#303030 rough=0.9', body = 'static' }) world.spawn({ model = geo.box(12, 0.4, 12), pos = vec3(8, 4, 0), material = '#303030', body = 'static' }) world.camera.pos = vec3(0, 3, 9) world.camera:lookAt(vec3(1, 0, 0)) end }"}}));
+    let light = |e: &mut Engine| {
+        let r = e.ok("look", json!({"game": "w", "scene": "hut", "size": [160, 90]}));
+        let b = base64::engine::general_purpose::STANDARD.decode(r["images"][0].as_str().unwrap()).unwrap();
+        let i = image::load_from_memory(&b).unwrap().to_luma8();
+        let mean = |x: u32, y: u32| (0..64).map(|k| i.get_pixel(x + k % 8, y + k / 8).0[0] as f32).sum::<f32>() / 64.0;
+        (mean(20, 60), mean(125, 45))
+    };
+    let (open, roofed) = light(&mut e);
+    e.ok("exec", json!({"code": "world.weather({ snow = 1, cover = 0.6, over = 0 })"}));
+    let (open2, roofed2) = light(&mut e);
+    assert!(open2 > open + 60.0, "open ground turns white: {open} {open2}");
+    assert!(roofed2 < roofed + 40.0 && roofed2 < open2 - 60.0, "below the roof it does not: {roofed} {roofed2}, outside {open2}");
+    // Rain comes with it: the ground gets darker than it was, and everything about it is accepted by the graphics card.
+    e.ok("exec", json!({"code": "world.weather({ rain = 1, cover = 0.9, storm = 1, lightning = 0.5, over = 0, wet = 1, lie = 0 }) world.env({ snow = 0 })"}));
+    e.ok("play", json!({"fresh": false, "size": [160, 90], "steps": [{"wait": 1}, {"shot": "rain"}, {"expect": "world.weather().rain == 1"}]}));
 }
 
 /// Everything an agent without file tools can do: write, see, get told what is wrong, go back.

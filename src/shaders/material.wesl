@@ -20,7 +20,7 @@ import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 import bevy_pbr::render::forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex};
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::mesh_view_bindings::globals as view_globals;
-@if(!PREPASS_PIPELINE)
+@if(!PREPASS_PIPELINE && ULTRA_WEATHER)
 import bevy_pbr::render::mesh_view_bindings::lights;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing};
@@ -524,10 +524,10 @@ fn live_light(pbr: ptr<function, pbr_types::PbrInput>) -> vec3<f32> {
 }
 }
 
-@if(!PREPASS_PIPELINE && !IRRADIANCE_VOLUME)
+@if(!PREPASS_PIPELINE && !IRRADIANCE_VOLUME && ULTRA_WEATHER)
 fn gi_sky(P: vec3<f32>, n: vec3<f32>) -> f32 { return 1.0; }
 
-@if(!PREPASS_PIPELINE) {
+@if(!PREPASS_PIPELINE && ULTRA_WEATHER) {
 /// Rings where drops fall into standing water: how the surface leans.
 fn drops(p: vec2<f32>, t: f32, rain: f32) -> vec2<f32> {
     var lean = vec2<f32>(0.0);
@@ -621,6 +621,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let c = make_ctx(in, is_front);
     var s = eval_surface(c);
     alpha_test(s.alpha);
+@if(ULTRA_WEATHER)
     weather(&s, c);
     let P = params();
     var pbr = pbr_types::pbr_input_new();

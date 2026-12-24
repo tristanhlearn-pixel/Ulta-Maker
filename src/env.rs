@@ -329,6 +329,7 @@ fn apply(world: &mut World) {
         if let Some(mut g) = c.get_mut::<AtmosphereEnvironmentMapLight>() { g.intensity = e.ambient; }
     }
     // The alpha of the ambient light is used by nobody, and every material gets it: it carries the weather.
+    if e.wet + e.snow + e.rain > 0.0 { crate::mat::set_weather(world, true); }
     let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round();
     let flat = e.ambient_color * e.ambient_flat * white();
     world.insert_resource(GlobalAmbientLight { color: Color::linear_rgba(flat.x, flat.y, flat.z, byte(e.wet) * 65536.0 + byte(e.snow) * 256.0 + byte(e.rain)), brightness: 1.0, affects_lightmapped_meshes: true });

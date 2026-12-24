@@ -316,6 +316,7 @@ pub fn unload(world: &mut World) {
     }
     world.insert_resource(assets::Assets_::default());
     world.insert_resource(crate::anim::Clips::default());
+    crate::mat::set_weather(world, false);
     let mut env = world.resource_mut::<crate::env::EnvState>();
     env.env = default();
     env.dirty = true;
