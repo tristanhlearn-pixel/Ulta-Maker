@@ -1,0 +1,51 @@
+# Builds Ultra Maker for Windows, Mac and Linux. Each run leaves a ready-to-run download per platform.
+name: Build
+on:
+  workflow_dispatch:
+  push:
+    paths: ["src/**", "crates/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/build.yml"]
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest, exe: ultra.exe }
+          - { name: mac, os: macos-latest, exe: ultra }
+          - { name: linux, os: ubuntu-22.04, exe: ultra }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang mold libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libdbus-1-dev libfontconfig-dev mesa-vulkan-drivers
+      - run: rustup update stable && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ matrix.name }}-
+      - run: cargo build --release --locked
+      - name: Try the engine
+        continue-on-error: true
+        shell: bash
+        env: { ULTRA_MUTE: 1, ULTRA_TEXTURES: 64 }
+        run: |
+          ./target/release/${{ matrix.exe }} docs | head -5
+          ./target/release/${{ matrix.exe }} exec sandbox 'return #world.all()'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ultra-maker-${{ matrix.name }}
+          path: |
+            target/release/${{ matrix.exe }}
+          if-no-files-found: error
