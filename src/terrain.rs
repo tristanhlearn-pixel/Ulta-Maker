@@ -185,6 +185,9 @@ fn globals(n: [u32; 4], m: [f32; 4], user: &[Vec4]) -> Vec<u8> {
     b
 }
 
+/// How far around the camera the ground takes part in bounced light.
+const PATCH: f32 = 96.0;
+
 impl Terrain {
     fn tile_size(&self, l: u8) -> f32 {
         self.cells as f32 * self.detail * (1u32 << l) as f32
@@ -250,6 +253,39 @@ impl Terrain {
         let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
         // Same diagonal as the mesh.
         Ok(if fu > fv { a + (b - a) * fu + (d - b) * fv } else { a + (c - a) * fv + (d - c) * fu })
+    }
+
+    /// Changes whenever [`Terrain::patch`] would give something else.
+    pub fn patch_key(&self, at: Vec3) -> u64 {
+        gpu::hash(((at / 24.0).round().as_ivec3().with_y(0), self.version, self.near(at).filter(|c| self.heights.contains_key(c)).count()))
+    }
+
+    fn near(&self, at: Vec3) -> impl Iterator<Item = (i32, i32)> {
+        let s = self.tile_size(0);
+        let (a, b) = (((at.xz() - PATCH) / s).floor().as_ivec2(), ((at.xz() + PATCH) / s).floor().as_ivec2());
+        (a.x..=b.x).flat_map(move |x| (a.y..=b.y).map(move |z| (x, z)))
+    }
+
+    /// The ground around a place as a coarse mesh, as far as its heights have been computed.
+    pub fn patch(&self, at: Vec3) -> ugeo::Geo {
+        const STEP: f32 = 4.0;
+        let (n, s) = ((PATCH * 2.0 / STEP) as i32, self.tile_size(0));
+        let base = (at.xz() / 24.0).round() * 24.0 - PATCH;
+        let height = |i: i32, j: i32| -> Option<Vec3> {
+            let p = base + vec2(i as f32, j as f32) * STEP;
+            let c = (p / s).floor();
+            let h = self.heights.get(&(c.x as i32, c.y as i32))?;
+            let q = ((p - c * s) / self.detail).as_uvec2().min(UVec2::splat(self.cells)).as_usizevec2();
+            Some(vec3(p.x, h[(q.y + 1) * self.side() as usize + q.x + 1], p.y))
+        };
+        let (mut pos, mut faces) = (Vec::new(), Vec::new());
+        let mut ids = vec![None; ((n + 1) * (n + 1)) as usize];
+        for j in 0..=n { for i in 0..=n { if let Some(p) = height(i, j) { ids[(j * (n + 1) + i) as usize] = Some(pos.len() as u32); pos.push(p); } } }
+        for j in 0..n { for i in 0..n {
+            let at = |i: i32, j: i32| ids[(j * (n + 1) + i) as usize];
+            if let (Some(a), Some(b), Some(c), Some(d)) = (at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)) { faces.push(vec![a, b, c, d]); }
+        } }
+        ugeo::poly::Poly::from_faces(pos, faces).map(|p| p.to_geo(180.0)).unwrap_or_default()
     }
 
     fn mesh(&self, k: Key, h: &[f32]) -> Mesh {

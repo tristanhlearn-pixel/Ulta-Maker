@@ -33,6 +33,8 @@ import bevy_pbr::prepass::utils::prepass_depth;
 @if(!PREPASS_PIPELINE && DEPTH_PREPASS)
 import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 
+@if(!PREPASS_PIPELINE && IRRADIANCE_VOLUME)
+import bevy_pbr::render::mesh_view_bindings::{irradiance_volumes, irradiance_volume, irradiance_volume_sampler, light_probes};
 @if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE)
 import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 
@@ -109,6 +111,8 @@ struct Surf {
     ao: f32, height: f32, reflectance: f32, clearcoat: f32,
     clearcoatRough: f32, transmission: f32, subsurface: f32, thickness: f32,
     unlit: bool,
+    /// Light from behind that shows through as it is, such as what `scene` returns.
+    through: vec3<f32>,
 };
 /// Where this pixel is. Read-only inputs for hooks.
 struct Ctx {
@@ -393,6 +397,110 @@ fn make_ctx(in: VertexOutput, is_front: bool) -> Ctx {
     return c;
 }
 
+@if(!PREPASS_PIPELINE && IRRADIANCE_VOLUME) {
+// Light from the live grids (src/live.rs): 32 x 16 x 32 points, a fine and a coarse grid one after the
+// other in one picture, then a layer with their place and the sky's own light. Points inside solid
+// things have an alpha of 0 and so take no part when neighbours are blended.
+const GRID = vec3<f32>(32.0, 16.0, 32.0);
+fn gi_read(uvw: vec3<f32>) -> vec4<f32> {
+@if(MULTIPLE_LIGHT_PROBES_IN_ARRAY)
+    return textureSampleLevel(irradiance_volumes[light_probes.irradiance_volumes[0].cubemap_index], irradiance_volume_sampler, uvw, 0.0);
+@if(!MULTIPLE_LIGHT_PROBES_IN_ARRAY)
+    return textureSampleLevel(irradiance_volume, irradiance_volume_sampler, uvw, 0.0);
+}
+fn gi_load(p: vec3<u32>) -> vec4<f32> {
+@if(MULTIPLE_LIGHT_PROBES_IN_ARRAY)
+    return textureLoad(irradiance_volumes[light_probes.irradiance_volumes[0].cubemap_index], p, 0);
+@if(!MULTIPLE_LIGHT_PROBES_IN_ARRAY)
+    return textureLoad(irradiance_volume, p, 0);
+}
+fn gi_note(i: u32) -> vec4<f32> { return gi_load(vec3<u32>(i, 0u, 256u)); }
+/// Where to read a grid for a place given in cells, so that only points with a clear way to it count.
+/// `w` is how many do. Most walls follow the axes closely enough to decide this for each axis apart.
+fn gi_spot(cell: vec3<f32>, grid: u32) -> vec4<f32> {
+    let q = clamp(cell, vec3<f32>(0.5), GRID - 0.5) - 0.5;
+    let b = min(floor(q), GRID - 2.0); let f = q - b;
+    var one = vec3<f32>(0.0); var all = 0.0;
+    for (var k = 0u; k < 8u; k++) {
+        let o = vec3<f32>(vec3<u32>(k & 1u, (k >> 1u) & 1u, k >> 2u));
+        let far = gi_load(vec3<u32>(b + o) + vec3<u32>(0u, 0u, 192u + 32u * grid));
+        if far.w == 0.0 { continue; }
+        let d = f - o;
+        let up = floor(far.xyz / 32.0); let down = far.xyz - up * 32.0;
+        // Beyond one cell nothing can be in between.
+        let reach = select(down, up, d > vec3<f32>(0.0)) / 31.0;
+        let v = clamp((reach - abs(d)) * 8.0 + 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
+        let t = 1.0 - abs(d);
+        let w = t.x * t.y * t.z * v.x * v.y * v.z;
+        one += o * w; all += w;
+    }
+    // Out of sight of all of them, take them as they are.
+    return vec4<f32>(b + mix(f, one / max(all, 0.0001), sat(all * 12.0)) + 0.5, 1.0);
+}
+fn gi_cube(p: vec3<f32>, grid: f32, N: vec3<f32>) -> vec3<f32> {
+    let neg = select(vec3<f32>(0.0), vec3<f32>(16.0), N < vec3<f32>(0.0));
+    let size = vec3<f32>(32.0, 32.0, 257.0);
+    let z = grid * 96.0;
+    let NN = N * N;
+    let v = gi_read((p + vec3<f32>(0.0, neg.x, z)) / size) * NN.x + gi_read((p + vec3<f32>(0.0, neg.y, z + 32.0)) / size) * NN.y + gi_read((p + vec3<f32>(0.0, neg.z, z + 64.0)) / size) * NN.z;
+    return v.rgb / max(v.a, 0.001);
+}
+/// Average light from around a direction: of the sky (`first` 2), or of what the mirror image shows (8).
+fn gi_sides(N: vec3<f32>, first: u32) -> vec3<f32> {
+    let NN = N * N;
+    return gi_note(first + select(1u, 0u, N.x < 0.0)).rgb * NN.x + gi_note(first + select(3u, 2u, N.y < 0.0)).rgb * NN.y + gi_note(first + select(5u, 4u, N.z < 0.0)).rgb * NN.z;
+}
+/// How far inside a grid a place is: 0 at its edge, 1 from a tenth of its width on.
+fn gi_inside(at: vec3<f32>) -> f32 {
+    let e = (0.5 - abs(at)) * GRID;
+    return sat((min(e.x, min(e.y, e.z)) - 0.5) / 2.0);
+}
+/// Light arriving from around `N` and from around `R`.
+/// `near` is 1 inside the fine grid.
+struct Around { soft: vec3<f32>, seen: vec3<f32>, near: f32 };
+fn gi_light(P: vec3<f32>, n: vec3<f32>, V: vec3<f32>, N: vec3<f32>, R: vec3<f32>) -> Around {
+    let fine = gi_note(0u); let wide = gi_note(1u);
+    // The grid's place comes from the probe's matrix, which is exact however far out the world is.
+    let c = (vec4<f32>(P, 1.0) * light_probes.irradiance_volumes[0].light_from_world_transposed) * GRID * wide.w;
+    let away = n * 0.4 + V * 0.1;
+    let a = (c / wide.w + away) / GRID;
+    let b = ((c - fine.xyz) / fine.w + away) / GRID;
+    var out = Around(gi_sides(N, 2u), gi_sides(R, 2u), 0.0);
+    let kb = gi_inside(b);
+    out.near = kb;
+    if kb < 1.0 {
+        let ka = gi_inside(a);
+        if ka > 0.0 { let s = gi_spot((a + 0.5) * GRID, 1u); let k = ka; out.soft = mix(out.soft, gi_cube(s.xyz, 1.0, N), k); out.seen = mix(out.seen, gi_cube(s.xyz, 1.0, R), k); }
+    }
+    if kb > 0.0 { let s = gi_spot((b + 0.5) * GRID, 0u); let k = kb; out.soft = mix(out.soft, gi_cube(s.xyz, 0.0, N), k); out.seen = mix(out.seen, gi_cube(s.xyz, 0.0, R), k); }
+    return out;
+}
+/// Bounced light for a surface. It takes the place of what the renderer would add for the sky, and
+/// dims the sky's reflection where little of the sky can be seen.
+fn live_light(pbr: ptr<function, pbr_types::PbrInput>) -> vec3<f32> {
+    if light_probes.irradiance_volume_count == 0 || light_probes.irradiance_volumes[0].intensity >= 0.0 { return vec3<f32>(0.0); }
+    let m = (*pbr).material;
+    let P = (*pbr).world_position.xyz; let n = normalize((*pbr).world_normal); let V = (*pbr).V; let N = (*pbr).N;
+    let albedo = m.base_color.rgb * (1.0 - m.metallic) * (1.0 - m.specular_transmission);
+    let R = reflect(-V, N);
+    let around = gi_light(P, n, V, N, R);
+    let soft = around.soft; let seen = around.seen;
+    // The mirror image was taken at the camera. Where less light comes from that side than there, dim it.
+    let open = sat(luma(seen) / max(luma(mix(gi_sides(R, 2u), gi_sides(R, 8u), around.near)), 0.0001));
+    // Karis 2014, "Physically Based Shading on Mobile"
+    let f0 = mix(0.16 * m.reflectance * m.reflectance, m.base_color.rgb, m.metallic);
+    let nv = max(dot(N, V), 0.0001);
+    let r = m.perceptual_roughness * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a + r.zw;
+    let shine = seen * (1.0 - open) * (f0 * ab.x + ab.y) * (*pbr).specular_occlusion;
+    let light = (soft * albedo * (*pbr).diffuse_occlusion + shine) * -light_probes.irradiance_volumes[0].intensity;
+    (*pbr).diffuse_occlusion = vec3<f32>(0.0);
+    (*pbr).specular_occlusion *= open;
+    return light;
+}
+}
+
 fn alpha_test(alpha: f32) {
 @if(MAY_DISCARD)
     if alpha < 0.5 { discard; }
@@ -484,7 +592,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 }
     apply_decals(&pbr);
     var color: vec4<f32>;
-    if s.unlit { color = vec4<f32>(pbr.material.base_color.rgb + s.emissive * view.exposure, s.alpha); } else { color = apply_pbr_lighting(pbr); }
+    if s.unlit { color = vec4<f32>(pbr.material.base_color.rgb + s.emissive * view.exposure, s.alpha); } else {
+        var more = vec3<f32>(0.0);
+@if(IRRADIANCE_VOLUME)
+        more = live_light(&pbr);
+        color = apply_pbr_lighting(pbr);
+        color = vec4<f32>(color.rgb + more * view.exposure + s.through, color.a);
+    }
     {
         let U = params();
         let time = c.time;

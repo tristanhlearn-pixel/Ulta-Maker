@@ -1,4 +1,5 @@
 //! Embeds Luau (JIT-compiled) and runs games written in it.
+pub mod hints;
 pub mod assets;
 pub mod geo_api;
 pub mod opts;
@@ -145,6 +146,7 @@ fn read_chunk(world: &World, rel: &str) -> LuaResult<Option<(String, String)>> {
         let f = d.join(format!("{rel}.luau"));
         if f.is_file() {
             let s = std::fs::read_to_string(&f).map_err(|e| LuaError::runtime(format!("{rel}.luau: {e}")))?;
+            hints::remember(&format!("{tag}{rel}.luau"), &s);
             return Ok(Some((s, format!("={tag}{rel}.luau"))));
         }
     }
@@ -253,6 +255,7 @@ fn new_vm(world: &mut World) -> LuaResult<Vm> {
     geo_api::register(&lua)?;
     world_api::register(&lua)?;
     let hooks: LuaTable = enter(world, || lua.load(include_str!("prelude.luau")).set_name("=prelude.luau").eval())?;
+    hints::learn(&lua, &hooks.get("entity")?)?;
     Ok(Vm { tick: hooks.get("tick")?, fixed: hooks.get("fixed")?, contact: hooks.get("contact")?, anim: hooks.get("anim")?, menu: hooks.get("menu")?, pending: hooks.get("pending")?, lua })
 }
 
@@ -345,18 +348,24 @@ pub fn load_game(world: &mut World, name: &str, scene: Option<&str>) -> Result<(
 pub fn exec(world: &mut World, code: &str, limit: Duration) -> Result<String, String> {
     let Some(vm) = world.get_non_send::<Vm>() else { return Err("no game is loaded".into()) };
     let lua = vm.lua.clone();
+    hints::remember("exec", code);
     // Accept a bare expression as well as statements.
     let f = lua.load(format!("return {code}")).set_name("=exec").into_function().or_else(|_| lua.load(code).set_name("=exec").into_function()).map_err(|e| plain(&e))?;
     let r: LuaMultiValue = limited(limit, || enter(world, || f.call(()))).map_err(|e| plain(&e))?;
     Ok(r.iter().map(|v| show(v, 1)).collect::<Vec<_>>().join(", "))
 }
 
+/// Nanoseconds spent in scripts, for the performance report.
+pub static SPENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn call(world: &mut World, pick: fn(&Vm) -> &LuaFunction, what: &str, args: impl IntoLuaMulti) {
     let Some(vm) = world.get_non_send::<Vm>() else { return };
     let f = pick(vm).clone();
+    let start = Instant::now();
     if let Err(e) = limited(Duration::from_secs(20), || enter(world, || f.call::<()>(args))) {
         report(what, &e);
     }
+    SPENT.fetch_add(start.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn tick(world: &mut World) {
@@ -391,7 +400,7 @@ fn next_scene(world: &mut World) {
     }
 }
 
-fn fixed(world: &mut World) {
+pub fn fixed(world: &mut World) {
     if world.resource::<Running>().0 {
         let dt = world.resource::<Time>().delta_secs();
         call(world, |v| &v.fixed, "fixed update", dt);

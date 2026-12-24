@@ -3,7 +3,7 @@ local mats = { "glass", "glass_frosted", "ice", "marble", "concrete", "painted_m
 local loops = { "campfire", "smoke", "steam", "electric", "magic", "poison", "fireflies", "embers" }
 local bursts = { "explosion", "lightning_strike", "shockwave", "teleport", "heal", "fireworks", "confetti", "sparks", "splash", "pickup" }
 return {
-	env = { sky = "painted", top = "#0b1020", horizon = "#27314a", ground = "#15171c", sunElevation = 40, sunAzimuth = 60, sun = 0.25, sunColor = "#c8d4ff", clouds = 0.2, stars = 0.6, ambient = 2.2, bloom = 0.22, exposure = 0.7, fog = 0.004, fogColor = "#1a2233" },
+	env = { gi = false, sky = "painted", top = "#0b1020", horizon = "#27314a", ground = "#15171c", sunElevation = 40, sunAzimuth = 60, sun = 0.25, sunColor = "#c8d4ff", clouds = 0.2, stars = 0.6, ambient = 2.2, bloom = 0.22, exposure = 0.7, fog = 0.004, fogColor = "#1a2233" },
 	build = function(world)
 		local V = vec3
 		world.spawn({ name = "floor", model = geo.box(26, 0.4, 72), pos = V(0, -0.2, -26), material = "concrete", set = { tint = "#6a7079" }, body = "static" })

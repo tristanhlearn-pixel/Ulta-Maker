@@ -418,6 +418,13 @@ pub fn edit(world: &mut World, m: &Mat, f: impl FnOnce(&mut UltraParams)) {
     }
 }
 
+pub fn params(world: &World, m: &Mat) -> Option<UltraParams> {
+    match m {
+        Mat::Solid(h) => world.resource::<Assets<SolidMat>>().get(h).map(|m| m.params.clone()),
+        Mat::Warp(h) => world.resource::<Assets<WarpMat>>().get(h).map(|m| m.params.clone()),
+    }
+}
+
 /// How textures on surfaces are read.
 pub fn sampler(mode: ImageAddressMode) -> ImageSamplerDescriptor {
     ImageSamplerDescriptor { address_mode_u: mode, address_mode_v: mode, mag_filter: ImageFilterMode::Linear, min_filter: ImageFilterMode::Linear, mipmap_filter: ImageFilterMode::Linear, anisotropy_clamp: 16, ..default() }

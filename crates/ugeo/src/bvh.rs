@@ -125,6 +125,11 @@ impl Bvh {
         self.tris.is_empty()
     }
 
+    /// Every triangle with its number in the mesh.
+    pub fn triangles(&self) -> impl Iterator<Item = ([Vec3; 3], u32)> + '_ {
+        self.tris.iter().copied().zip(self.ids.iter().copied())
+    }
+
     pub fn bounds(&self) -> (Vec3, Vec3) {
         (self.nodes[0].min, self.nodes[0].max)
     }

@@ -482,6 +482,123 @@ function input.cursorOn(y)
 	return if t > 0 then o + d * t else nil
 end
 
+---------------------------------------------------------------- vehicles, water, ropes, cloth
+-- Turns a dynamic body into something with wheels. axles = { { pos = vec3(0.8, 0.35, -1.3), radius = 0.35, steer = 32 }, { pos = ..., drive = true, handbrake = true } }
+-- makes a wheel on each side; `wheel` names a model to show, or an axle names two of the body's own parts in `parts`.
+local vehicleKeys = set("axles", "wheels", "wheel", "travel", "stiffness", "damping", "grip", "power", "brakes", "topSpeed", "downforce")
+local axleKeys = set("pos", "radius", "steer", "drive", "handbrake", "parts", "wheel")
+local Car = {}
+Car.__index = function(c, k)
+	if k == "speed" or k == "grounded" or k == "slip" or k == "wheels" then local s = E.vehicleState(c.entity.id) return s and s[k] end
+	return Car[k]
+end
+function Car:drive(o)
+	check("drive", o, set("throttle", "steer", "brake", "handbrake"))
+	local h = o.handbrake
+	E.driveVehicle(self.entity.id, o.throttle or 0, o.steer or 0, o.brake or 0, if h == true then 1 else h or 0)
+	return self
+end
+function world.vehicle(e, o)
+	check("vehicle", o, vehicleKeys)
+	local wheels = {}
+	for i, a in o.axles or {} do
+		check(`vehicle axles[{i}]`, a, axleKeys)
+		local p, r = a.pos or error(`vehicle axles[{i}] needs pos, the middle of the right wheel`, 2), a.radius or 0.35
+		for side = 1, if math.abs(p.x) < 0.01 then 1 else 2 do
+			local at = if side == 1 then p else vec3(-p.x, p.y, p.z)
+			local show
+			if a.parts then show = e:part(a.parts[side]).id
+			elseif a.wheel or o.wheel then show = world.spawn({ name = `wheel{i}{if side == 1 then "R" else "L"}`, model = a.wheel or o.wheel, parent = e, pos = at, rot = vec3(0, if side == 1 then 0 else 180, 0) }).id end
+			table.insert(wheels, { pos = at, radius = r, steer = a.steer, drive = a.drive, handbrake = a.handbrake, show = show })
+		end
+	end
+	for _, w in o.wheels or {} do table.insert(wheels, w) end
+	local t = table.clone(o) t.axles, t.wheel, t.wheels = nil, nil, wheels
+	E.vehicle(e.id, t)
+	local c = setmetatable({ entity = e }, Car)
+	e.vehicle = c
+	return c
+end
+-- A sea without `size`, or a lake of that size. Bodies float in it by their weight.
+local waterKeys = set("level", "size", "center", "waves", "length", "choppy", "direction", "flow", "material", "set", "reach", "name")
+local seas = {}
+function world.water(o)
+	o = o or {}
+	check("water", o, waterKeys)
+	local size = o.size
+	if type(size) == "number" then size = vec3(size, size, 0) end
+	local c = o.center or vec3(0, 0, 0)
+	local level = o.level or c.y
+	local mesh = if size then geo.plane(size.x, size.y, { segs = math.clamp(math.floor(math.max(size.x, size.y) / 1.5), 8, 160) }) else E.waterSheet(o.reach or 3000)
+	local e = world.spawn({ name = o.name or "water", model = mesh, material = o.material or "ocean", pos = vec3(c.x, level, c.z), shadows = false, movable = true })
+	local w = E.water(e.id, { level = level, size = size and vec3(size.x, size.y, 0), center = c, waves = o.waves, length = o.length, choppy = o.choppy, direction = o.direction, flow = o.flow })
+	if E.materialHas(e.id, "w1") then
+		for i, q in w do e:set("w" .. i, q) end
+		e:set("steep", o.choppy or 0.8)
+	end
+	if o.set then e:set(o.set) end
+	table.insert(seas, { entity = e, follow = size == nil, level = level })
+	return e
+end
+-- How far below the surface a point is: negative above it, nil where there is no water.
+function world.waterDepth(p) return E.waterDepth(p) end
+local under = false
+local function seaTick()
+	if #seas == 0 then return end
+	local p = world.camera.pos
+	for i = #seas, 1, -1 do
+		local s = seas[i]
+		if not s.entity.alive then table.remove(seas, i)
+		elseif s.follow then s.entity.pos = vec3(math.round(p.x / 4) * 4, s.level, math.round(p.z / 4) * 4) end
+	end
+	local now = (E.waterDepth(p) or -1) > 0
+	if now ~= under then under = now if now then world.post("underwater") else world.post("underwater", nil) end end
+end
+-- Something soft: its entity also has wind(v), release(n) and point(u, v).
+local Soft = { wind = function(e, v) E.strandSet(e.id, "wind", v) return e end, release = function(e, n) E.strandSet(e.id, "release", n) return e end, point = function(e, u, v) return E.strandPoint(e.id, u, v) end }
+local function soft(id, name) local e = wrap(id, name) for k, f in Soft do rawset(e, k, f) end return e end
+local function anchor(x, at)
+	if type(x) == "table" then return (E.worldTf(x.id) and x:toWorld(at or zero)), x.id, at or zero end
+	return x, nil, x
+end
+-- from and to are points or entities (with fromAt and toAt in their own space); without `to` it hangs loose.
+function world.rope(o)
+	check("rope", o, set("from", "to", "fromAt", "toAt", "length", "radius", "segments", "material", "wind", "damping", "hold", "ignore", "shadows"))
+	local a, ai, al = anchor(o.from or error("rope needs `from`: a point or an entity", 2), o.fromAt)
+	local b, bi, bl
+	if o.to then b, bi, bl = anchor(o.to, o.toAt) end
+	local length = o.length or (if b then a:dist(b) * 1.05 else 2)
+	b = b or a - vec3(0, length, 0)
+	local n = math.clamp(o.segments or math.ceil(length / math.max((o.radius or 0.02) * 5, 0.12)), 3, 90)
+	local points, slack = {}, math.sqrt(math.max(length * length - a:dist(b) ^ 2, 0)) * 0.45
+	for i = 0, n do local t = i / n points[i + 1] = a + (b - a) * t - vec3(0, math.sin(t * math.pi) * slack, 0) end
+	local pins, ignore = { { u = 0, v = 0, to = ai, at = al } }, { ai, bi }
+	if o.to then table.insert(pins, { u = 0, v = 1, to = bi, at = bl }) end
+	local skip = {} for _, x in { ai or false, bi or false } do if x then table.insert(skip, x) end end
+	for _, x in o.ignore or {} do table.insert(skip, x.id) end
+	local e = soft(E.strand("rope", { points = points, length = length, radius = o.radius, pins = pins, material = o.material, wind = o.wind, damping = o.damping, ignore = skip, shadows = o.shadows }), "rope")
+	-- Between two entities it also holds: neither gets further away than it is long.
+	if ai and bi and o.hold ~= false then world.joint({ type = "rope", a = o.from, b = o.to, anchorA = al, anchorB = bl, max = length }) end
+	return e
+end
+-- pin = "top" (default), "corners", "left" for a flag, or a list of { u, v }, held by `to` (an entity) or in place.
+function world.cloth(o)
+	check("cloth", o, set("size", "cell", "pos", "rot", "pin", "to", "material", "wind", "stiffness", "damping", "ignore", "shadows"))
+	local size = o.size or vec3(2, 2, 0)
+	local pins, how = {}, o.pin or "top"
+	local function pin(u, v) table.insert(pins, { u = u, v = v, to = o.to and o.to.id }) end
+	if how == "top" then for i = 0, 40 do pin(i / 40, 0) end
+	elseif how == "corners" then pin(0, 0) pin(1, 0)
+	elseif how == "left" then for i = 0, 40 do pin(0, i / 40) end
+	elseif type(how) == "table" then for _, p in how do pin(p[1], p[2]) end
+	elseif how ~= "none" then error(`cloth: pin is "top", "corners", "left", "none" or a list of \{u, v\}, got {how}`, 2) end
+	local skip = {} if o.to then table.insert(skip, o.to.id) end
+	for _, x in o.ignore or {} do table.insert(skip, x.id) end
+	return soft(E.strand("cloth", { size = size, cell = o.cell, pos = o.pos, rot = o.rot, pins = pins, material = o.material or { color = "#a33b32", rough = 0.9, side = "double" }, wind = o.wind, stiffness = o.stiffness, damping = o.damping, ignore = skip, shadows = o.shadows }), "cloth")
+end
+-- How heavy a body is compared to water: 0.2 rides high, 0.9 barely shows, above 1 it sinks.
+function Entity:float(density) E.float(self.id, density) return self end
+
 ---------------------------------------------------------------- camera
 local cam = wrap(E.camera(), "Camera")
 world.camera = cam
@@ -573,6 +690,237 @@ function world.rigs.path(shots, done)
 		if t >= total and done then local d = done done = nil d() end
 	end
 end
+
+---------------------------------------------------------------- sequences and animators
+-- sequences/<name>.luau: camera shots, movements, clips, effects, sounds and words on one timeline.
+local seqKeys = set("length", "loop", "camera", "tracks", "events", "sounds", "fx", "text", "bars", "fade", "skip", "hold")
+local camKeys = set("pos", "look", "fov", "roll", "ease", "cut", "shake", "follow")
+local trackKeys = set("pos", "rot", "scale", "ease", "play", "speed", "fade", "visible", "set")
+local Seq = {}
+Seq.__index = Seq
+local function spot(x, seq)
+	if type(x) == "string" then local e = seq:actor(x) return e.worldPos + vec3(0, 1, 0) end
+	if type(x) == "table" and x.id then return x.worldPos + vec3(0, 1, 0) end
+	return x
+end
+-- Keys around a time: the one before, the one after, and how far in between.
+local function around(keys, t)
+	local a, b
+	for _, k in keys do if k[1] <= t then a = k else b = k break end end
+	if not a then return keys[1], nil, 0 end
+	if not b then return a, nil, 0 end
+	local f = eases[b.ease or "smooth"] or error(E.unknown("ease", b.ease, { "linear", "smooth", "in", "out", "back", "bounce", "elastic" }), 0)
+	return a, b, f((t - a[1]) / math.max(b[1] - a[1], 1e-4))
+end
+function Seq:actor(n)
+	local e = self.actors[n]
+	if not e or not e.alive then e = world.find(n) self.actors[n] = e end
+	return e or error(`sequence "{self.name}": there is no entity named "{n}"; spawn it first or pass actors = \{ {n} = entity }`, 0)
+end
+-- Smooth through three or more shots without a cut: neighbours decide the speed at each key.
+local function glide(run, field, t, seq)
+	local i = 1
+	for k = 1, #run do if run[k][1] <= t then i = k end end
+	local a, b = run[i], run[i + 1]
+	local pa = spot(a[field], seq)
+	if not b then return pa end
+	local pb = spot(b[field], seq)
+	if not pa or not pb then return pa or pb end
+	local u = clamp((t - a[1]) / math.max(b[1] - a[1], 1e-4), 0, 1)
+	if b.ease then return pa + (pb - pa) * (eases[b.ease] or eases.smooth)(u) end
+	local before, after = run[i - 1], run[i + 2]
+	if not before and not after then return pa + (pb - pa) * eases.smooth(u) end
+	local span = b[1] - a[1]
+	local ma = if before then (pb - spot(before[field], seq)) / (b[1] - before[1]) * span else zero
+	local mb = if after then (spot(after[field], seq) - pa) / (after[1] - a[1]) * span else zero
+	local u2, u3 = u * u, u * u * u
+	return pa * (2 * u3 - 3 * u2 + 1) + ma * (u3 - 2 * u2 + u) + pb * (3 * u2 - 2 * u3) + mb * (u3 - u2)
+end
+function Seq:show(t)
+	local d = self.def
+	if d.camera and #d.camera > 0 then
+		-- The run of keys since the last cut.
+		local first, last = 1, #d.camera
+		for i, k in d.camera do if k.cut and i > 1 then if k[1] <= t then first = i else last = math.min(last, i - 1) break end end end
+		local run = table.move(d.camera, first, last, 1, {})
+		local a, b, u = around(run, t)
+		local p = glide(run, "pos", t, self)
+		if a.follow then p = self:actor(a.follow).worldPos + (a.pos or vec3(0, 2, 5)) end
+		if p then cam.pos = p end
+		local look = glide(run, "look", t, self)
+		if look then cam:lookAt(look) end
+		local roll = (a.roll or 0) + ((b and b.roll or a.roll or 0) - (a.roll or 0)) * u
+		if roll ~= 0 then cam.rot = cam.rot + vec3(0, 0, roll) end
+		if a.fov then cam.fov = a.fov + ((b and b.fov or a.fov) - a.fov) * u end
+	end
+	for name, keys in d.tracks or {} do
+		local e = self:actor(name)
+		local a, b, u = around(keys, t)
+		for _, f in { "pos", "scale" } do
+			if a[f] ~= nil then local q = b and b[f] e[f] = if q then a[f] + (q - a[f]) * u else a[f] end
+		end
+		if a.rot then e.quat = if b and b.rot then quat(a.rot):slerp(quat(b.rot), u) else quat(a.rot) end
+	end
+end
+-- Things that happen at a moment rather than over time.
+function Seq:fire(from, to)
+	local d = self.def
+	local function now(t) return t > from and t <= to or from < 0 and t <= 0 and to >= 0 end
+	for name, keys in d.tracks or {} do for _, k in keys do if now(k[1]) then
+		local e = self:actor(name)
+		if k.play then e:play(k.play, { speed = k.speed, fade = k.fade }) end
+		if k.visible ~= nil then e.visible = k.visible end
+		if k.set then e:set(k.set) end
+	end end end
+	for _, k in d.camera or {} do if k.shake and now(k[1]) then cam.shake(k.shake) end end
+	for _, k in d.events or {} do if now(k[1]) then
+		if type(k[2]) == "function" then guard(`sequence "{self.name}" event`, k[2], world, self) else world.emit(k[2], k[3], self) end
+	end end
+	for _, k in d.sounds or {} do if now(k[1]) then world.sound(k[2], { pos = spot(k.pos, self), volume = k.volume, pitch = k.pitch }) end end
+	for _, k in d.fx or {} do if now(k[1]) then world.fx(k[2], { pos = spot(k.pos, self), uniforms = k.uniforms }) end end
+end
+function Seq:screen(t)
+	local d = self.def
+	local l = {}
+	if d.bars then
+		local h = `{(if d.bars == true then 10 else d.bars * 100) * smoothstep(0, 0.5, t) * (1 - smoothstep(self.length - 0.5, self.length, t))}%`
+		l = { { left = 0, top = 0, width = "100%", height = h, bg = "#000000" }, { left = 0, bottom = 0, width = "100%", height = h, bg = "#000000" } }
+	end
+	for _, k in d.text or {} do if t >= k[1] and t < k[2] then table.insert(l, { text = k[3], size = k.size or 26, bottom = k.bottom or "14%", width = "100%", textAlign = "center", shadow = true, color = k.color }) end end
+	local f = d.fade
+	if f then
+		local a, b = if f == true then 0.6 else f[1] or 0, if f == true then 0.6 else f[2] or 0
+		local k = math.max(1 - (if a > 0 then t / a else 1), 1 - (if b > 0 then (self.length - t) / b else 1), 0)
+		if k > 0.004 then table.insert(l, { left = 0, top = 0, width = "100%", height = "100%", bg = "#000000" .. string.format("%02x", math.floor(clamp(k, 0, 1) * 255)) }) end
+	end
+	if #l > 0 or self._screen then E.ui("__sequence", if #l > 0 then l else nil) self._screen = #l > 0 end
+end
+function Seq:seek(t) self.time = t self:show(t) self:screen(t) return self end
+function Seq:stop()
+	if self.done then return end
+	self.done = true
+	if self._screen then E.ui("__sequence", nil) end
+	if self.def.camera then cam.rig = self.rig if self.fov then cam.fov = self.fov end end
+	world.playing = nil
+	if self.onDone then guard("sequence done", self.onDone, self) end
+	world.emit("sequence", self.name)
+end
+local playing = {}
+-- world.sequence("intro", { actors = { hero = e }, onDone = function() end }) or with a definition instead of a name.
+function world.sequence(what, o)
+	o = o or {}
+	check("sequence options", o, set("actors", "onDone", "from", "speed"))
+	local d = if type(what) == "table" then what else E.load("sequences", what)
+	local name = if type(what) == "table" then "made in code" else what
+	check(`sequences/{name}`, d, seqKeys)
+	local last = 0
+	local function keys(l, where, valid)
+		local t = -math.huge
+		for i, k in l do
+			if type(k) ~= "table" or type(k[1]) ~= "number" then error(`sequences/{name}: {where}[{i}] must start with its time, as in \{ 1.5, ... }`, 0) end
+			if k[1] < t then error(`sequences/{name}: {where}[{i}] is earlier than the one before it`, 0) end
+			t = k[1] last = math.max(last, t)
+			if valid then check(`sequences/{name} {where}[{i}]`, k, valid) end
+		end
+	end
+	keys(d.camera or {}, "camera", camKeys)
+	for n, l in d.tracks or {} do keys(l, `tracks.{n}`, trackKeys) end
+	for _, f in { "events", "sounds", "fx", "text" } do keys(d[f] or {}, f) end
+	for _, k in d.text or {} do last = math.max(last, k[2]) end
+	local s = setmetatable({ def = d, name = name, actors = o.actors or {}, onDone = o.onDone, length = d.length or last, time = o.from or 0, speed = o.speed or 1, rig = cam.rig, fov = cam.fov }, Seq)
+	if d.camera then
+		if world.playing then world.playing:stop() s.rig = cam.rig end
+		cam.rig = nil
+		world.playing = s
+	end
+	s:fire(-1, s.time)
+	s:seek(s.time)
+	table.insert(playing, s)
+	return s
+end
+local function seqTick(dt)
+	for i = #playing, 1, -1 do
+		local s = playing[i]
+		if s.done then table.remove(playing, i) continue end
+		local ok, err = pcall(function()
+			local t = s.time + dt * s.speed
+			if s.def.skip and (input.pressed("Space") or input.pressed("Escape") or input.pressed("PadA")) then t = s.length end
+			if t >= s.length and s.def.loop then s:fire(s.time, s.length) t -= s.length s:fire(-1, t) else s:fire(s.time, t) end
+			s:seek(math.min(t, s.length))
+			if t >= s.length and not s.def.loop then s:stop() end
+		end)
+		if not ok then s.done = true if s.def.camera then cam.rig = s.rig world.playing = nil end fail(`sequence "{s.name}"`, err) end
+	end
+end
+
+-- animators/<name>.luau: which clips play in which state, and what leads from one to the next.
+-- e:animator("hero") returns an object whose fields are the parameters; set them, and the rest follows.
+local stateKeys = set("clip", "clips", "blend", "speed", "loop", "fade", "layer", "mask", "enter", "next", "sync")
+local ruleKeys = set("from", "to", "when", "fade")
+local animators = {}
+local Anim = {}
+local function enter(a, name, fade)
+	local s = a._def.states[name] or error(`{a._label}: there is no state "{name}"`, 0)
+	a._state, a._since, a._ended = name, now, false
+	if s.clip then a._entity:play(s.clip, { fade = fade or s.fade or 0.2, loop = s.loop, speed = s.speed, layer = a._layer, mask = a._mask, restart = true }) end
+	if s.enter then guard(`{a._label} {name}.enter`, s.enter, a._entity, a) end
+end
+local function animTick()
+	for i = #animators, 1, -1 do
+		local a = animators[i]
+		local e = a._entity
+		if not e.alive or a._off then table.remove(animators, i) continue end
+		local ok, err = pcall(function()
+			for _, r in a._def.rules or {} do
+				if r.to ~= a._state and (r.from == a._state or r.from == nil or r.from == "any" or type(r.from) == "table" and table.find(r.from, a._state)) and r.when(a, now - a._since) then enter(a, r.to, r.fade) break end
+			end
+			local s = a._def.states[a._state]
+			if a._ended and s.next then enter(a, s.next) s = a._def.states[a._state] end
+			if s.clips then
+				-- Clips sit at values of the parameter; the two around the present value share the weight.
+				local v = a[s.blend] or 0
+				local lo, hi
+				for clip, at in s.clips do
+					if at <= v and (not lo or at > s.clips[lo]) then lo = clip end
+					if at >= v and (not hi or at < s.clips[hi]) then hi = clip end
+				end
+				lo, hi = lo or hi, hi or lo
+				local span = s.clips[hi] - s.clips[lo]
+				local k = if span > 0 then (v - s.clips[lo]) / span else 0
+				local w = {}
+				for clip in s.clips do w[clip] = 0 end
+				w[lo] = 1 - k
+				w[hi] = if lo == hi then 1 else k
+				e:blend(w, { layer = a._layer, fade = s.fade or 0.15, speed = s.speed })
+			end
+		end)
+		if not ok then a._off = true fail(a._label, err) end
+	end
+end
+function Entity:animator(what, o)
+	local d = if type(what) == "table" then what else E.load("animators", what)
+	local label = if type(what) == "table" then "animator" else `animators/{what}`
+	check(label, d, set("params", "states", "rules", "start", "layer", "mask"))
+	for n, s in d.states or error(`{label} needs states`, 2) do
+		check(`{label} state "{n}"`, s, stateKeys)
+		if s.clips and not s.blend then error(`{label} state "{n}": clips need blend = the name of the parameter that chooses between them`, 2) end
+		if s.next and not d.states[s.next] then error(`{label} state "{n}": next is "{s.next}", which is no state`, 2) end
+	end
+	for i, r in d.rules or {} do
+		check(`{label} rules[{i}]`, r, ruleKeys)
+		if not d.states[r.to] then error(`{label} rules[{i}]: there is no state "{r.to}"`, 2) end
+		if type(r.when) ~= "function" then error(`{label} rules[{i}] needs when = function(a, seconds) ... end`, 2) end
+	end
+	local a = setmetatable({ _def = d, _entity = self, _label = label, _layer = d.layer, _mask = d.mask }, { __index = Anim })
+	for k, v in d.params or {} do a[k] = v end
+	for k, v in o or {} do a[k] = v end
+	enter(a, d.start or next(d.states), 0)
+	table.insert(animators, a)
+	return a
+end
+function Anim:go(state, fade) enter(self, state, fade) return self end
+function Anim:is(state) return self._state == state end
+function Anim:stop() self._off = true end
 
 ---------------------------------------------------------------- environment, assets, saving
 local envNow = {}
@@ -1002,6 +1350,8 @@ local function tick(dt)
 		if x.t >= x.dur then x.dead = true if x.done then guard("tween done", x.done) end end
 	end
 	sweep(tweens)
+	seaTick()
+	animTick()
 	for _, s in table.clone(scripts) do
 		if s._dead or not s.update then continue end
 		local ok, r = pcall(s.update, s, dt)
@@ -1015,6 +1365,7 @@ local function tick(dt)
 	for _, u in table.clone(updates) do if not u.dead and not guard("onUpdate", u.f, dt) then u.dead = true end end
 	sweep(updates)
 	for _, c in E.uiClicks() do world.emit("ui", c[1], c[2]) end
+	seqTick(dt)
 	if cam.rig and not guard("camera rig", cam.rig, cam, dt) then cam.rig = nil end
 	local s = cam._shake
 	if s > 0.001 then
@@ -1043,7 +1394,9 @@ end
 
 local function anim(id, name)
 	local e = byId[id]
-	if e then e:send("onAnim", name) end
+	if not e then return end
+	if string.sub(name, 1, 4) == "end:" then for _, a in animators do if a._entity == e and a._def.states[a._state].clip == string.sub(name, 5) then a._ended = true end end end
+	e:send("onAnim", name)
 end
 
 -- What the editor shows about an entity.
@@ -1074,4 +1427,4 @@ _G.world = world
 _G.input = input
 local function hook(f) return function(...) inFrame = true local ok, e = pcall(f, ...) inFrame = false if not ok then error(e, 0) end end end
 local function pending() local n = nextScene nextScene = nil if n then world.load(n) end end
-return { tick = hook(tick), fixed = hook(fixed), contact = hook(contact), anim = hook(anim), menu = hook(menuTick), pending = pending }
+return { entity = Entity, tick = hook(tick), fixed = hook(fixed), contact = hook(contact), anim = hook(anim), menu = hook(menuTick), pending = pending }

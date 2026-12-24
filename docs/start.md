@@ -7,7 +7,7 @@ games/mygame/
   game.luau            title, first scene, input actions
   scenes/main.luau     what is in the world
   prefabs/ scripts/    reusable entities and behaviours
-  models/ materials/ textures/ anims/ fx/ sounds/ terrains/ post/
+  models/ materials/ textures/ anims/ animators/ fx/ sounds/ terrains/ post/ sequences/
   files/               png, jpg, glb, wav, mp3, ogg
   lib/                 shared code, loaded with require("name")
 library/               the same folders, shared by all games

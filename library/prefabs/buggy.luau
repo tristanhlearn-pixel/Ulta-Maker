@@ -1,0 +1,2 @@
+-- A buggy ready to drive: W A S D, Space for the handbrake. Set `params` of the script to tune it, or remove the script and call e.vehicle:drive{...}.
+return { model = "buggy", tags = { "vehicle" }, movable = true, body = { type = "dynamic", shape = { box = vec3(1.1, 0.55, 3.4), at = vec3(0, 0.78, -0.1) }, mass = 780, centerOfMass = vec3(0, 0.42, 0), friction = 0.3 }, scripts = { "vehicle_drive" } }

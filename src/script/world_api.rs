@@ -111,6 +111,8 @@ pub fn reset(world: &mut World) {
     world.insert_resource(Shapes::default());
     world.resource_mut::<crate::post::Effects>().list.clear();
     crate::terrain::unload(world);
+    crate::live::unload(world);
+    crate::sim::unload(world);
     crate::ui::reset(world);
     crate::audio::silence(world);
     world.insert_resource(crate::nav::Navs::default());
@@ -241,6 +243,20 @@ fn parts(world: &World, root: Entity) -> Vec<Entity> {
         }
     }
     out
+}
+
+/// The model's materials by name, what stands in for each, and colour and glow where they were changed
+/// on this entity alone.
+pub fn shown(world: &World, root: Entity) -> Vec<(String, String, Option<(Vec3, Vec3)>)> {
+    let own = world.get::<Unique>(root).is_some();
+    let mut v: Vec<(String, String, Option<(Vec3, Vec3)>)> = Vec::new();
+    for p in parts(world, root) {
+        let (Some(a), Some(b)) = (world.get::<Slot>(p), world.get::<Shown>(p)) else { continue };
+        if v.iter().any(|x| x.0 == a.0) { continue; }
+        let q = if own { mat_of(world, p).and_then(|m| mat::params(world, &m)).map(|q| (q.base.truncate(), q.emissive.truncate())) } else { None };
+        v.push((a.0.clone(), b.0.clone(), q));
+    }
+    v
 }
 
 fn mat_of(world: &World, e: Entity) -> Option<Mat> {
@@ -495,6 +511,9 @@ pub fn set_env(world: &mut World, t: LuaTable) -> LuaResult<()> {
     if let Some(v) = o.get::<bool>("shadows")? { e.sun_shadows = v; }
     if let Some(v) = o.get::<bool>("reflections")? { e.ssr = v; }
     if let Some(v) = o.get::<bool>("contactShadows")? { e.contact_shadows = v; }
+    if let Some(v) = o.get::<bool>("gi")? { e.gi = v; }
+    e.gi_cell = o.f("giCell", e.gi_cell)?.clamp(0.25, 8.0);
+    e.gi_boost = o.f("giBoost", e.gi_boost)?.max(0.0);
     e.shadow_cascades = o.u("cascades", e.shadow_cascades)?;
     e.shadow_size = o.u("shadowSize", e.shadow_size)?;
     e.sky_size = o.u("skySize", e.sky_size)?;
@@ -685,7 +704,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         let e = ent(w, i)?;
         let slots: Vec<String> = parts(w, e).into_iter().filter_map(|p| w.get::<Slot>(p).map(|s| s.0.clone())).collect();
         let swap = assets::swap(w, Some(&m), &slots)?;
-        w.entity_mut(e).remove::<Unique>();
+        w.entity_mut(e).remove::<(Unique, crate::live::Lit)>();
         for p in parts(w, e) {
             let slot = w.get::<Slot>(p).map(|s| s.0.clone()).unwrap_or_default();
             let id = swap.of(&slot);
@@ -700,6 +719,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     f!("setUniform", |lua, (i, name, v): (f64, String, LuaValue)| with(|w| {
         let e = ent(w, i)?;
         make_unique(w, e);
+        if name == "color" || name == "emissive" { w.entity_mut(e).remove::<crate::live::Lit>(); }
         let val = uniform(&v, lua)?.0;
         let mut hit = false;
         let mut names = vec!["color".to_string(), "alpha".into(), "rough".into(), "metal".into(), "emissive".into(), "wind".into()];
@@ -844,6 +864,113 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         let f = SpatialQueryFilter::from_mask(mask(w, m)?);
         w.resource_scope(|w, mut q: Mut<Queries>| Ok(q.space.get(w).map_err(LuaError::external)?.shape_intersections(&Collider::sphere(r), p.0, Quat::IDENTITY, &f).into_iter().map(id).collect::<Vec<_>>()))
     }));
+    // Vehicles
+    f!("vehicle", |_, (i, t): (f64, LuaTable)| with(|w| {
+        let e = ent(w, i)?;
+        let o = Opts::new(Some(t), "vehicle");
+        if w.get::<RigidBody>(e) != Some(&RigidBody::Dynamic) { return err("vehicle: the entity needs `body = { type = \"dynamic\", mass = ... }`"); }
+        let mut wheels = Vec::new();
+        for t in o.get::<Vec<LuaTable>>("wheels")?.unwrap_or_default() {
+            let t = Opts::new(Some(t), "vehicle wheel");
+            let show = match t.get::<f64>("show")? { Some(s) => { let s = ent(w, s)?; Some((s, w.get::<Transform>(s).copied().unwrap_or_default())) } None => None };
+            wheels.push(crate::sim::Wheel { at: t.v3("pos", Vec3::ZERO)?, radius: t.f("radius", 0.35)?.max(0.02), steer: t.f("steer", 0.0)?, drive: t.flag("drive", false)?, hand: t.flag("handbrake", false)?, show, ..default() });
+            t.finish()?;
+        }
+        if wheels.is_empty() { return err("vehicle needs `axles` or `wheels`"); }
+        let v = crate::sim::Vehicle { wheels, travel: o.f("travel", 0.3)?.max(0.02), stiff: o.f("stiffness", 1.0)?, damp: o.f("damping", 1.0)?, grip: o.f("grip", 1.15)?, power: o.f("power", 8.0)?, brakes: o.f("brakes", 11.0)?, top: o.f("topSpeed", 45.0)?.max(1.0), down: o.f("downforce", 1.0)?, ..default() };
+        o.finish()?;
+        w.entity_mut(e).insert((v, SleepingDisabled));
+        Ok(())
+    }));
+    f!("driveVehicle", |_, (i, a, s, b, h): (f64, f32, f32, f32, f32)| with(|w| {
+        let e = ent(w, i)?;
+        let Some(mut v) = w.get_mut::<crate::sim::Vehicle>(e) else { return err("drive: not a vehicle; make it one with world.vehicle") };
+        (v.throttle, v.steer, v.brake, v.hand) = (a, s, b, h);
+        Ok(())
+    }));
+    f!("vehicleState", |lua, i: f64| with(|w| {
+        let e = ent(w, i)?;
+        let Some(v) = w.get::<crate::sim::Vehicle>(e) else { return Ok(None) };
+        let t = lua.create_table()?;
+        t.set("speed", v.speed)?;
+        let l = lua.create_table()?;
+        for x in &v.wheels { let q = lua.create_table()?; q.set("grounded", x.grounded)?; q.set("slip", x.slip)?; q.set("squeeze", x.squeeze / v.travel)?; l.push(q)?; }
+        t.set("grounded", v.wheels.iter().filter(|x| x.grounded).count())?;
+        t.set("slip", v.wheels.iter().fold(0.0f32, |a, x| a.max(x.slip)))?;
+        t.set("wheels", l)?;
+        Ok(Some(t))
+    }));
+    // Water
+    f!("waterSheet", |_, reach: f32| Ok(super::geo_api::G(crate::sim::sheet(reach.clamp(20.0, 20000.0)))));
+    f!("water", |lua, (i, t): (f64, LuaTable)| with(|w| {
+        let e = ent(w, i)?;
+        let o = Opts::new(Some(t), "water");
+        let half = o.get::<V2>("size")?.map_or(Vec2::INFINITY, |v| v.0 * 0.5);
+        let c = o.v3("center", Vec3::ZERO)?;
+        let (h, len, steep) = (o.f("waves", 0.3)?.max(0.0), o.f("length", 18.0)?.max(0.5), o.f("choppy", 0.8)?.clamp(0.0, 1.4));
+        let dir = o.f("direction", 30.0)?.to_radians();
+        let flow = o.v3("flow", Vec3::ZERO)?;
+        let level = o.f("level", 0.0)?;
+        o.finish()?;
+        // One swell and smaller waves across it, as wind makes them.
+        let waves: Vec<crate::sim::Wave> = [(1.0f32, 0.42f32, 0.0f32), (0.61, 0.24, 24.0), (0.4, 0.15, -37.0), (0.26, 0.09, 52.0), (0.17, 0.06, -64.0), (0.105, 0.04, 14.0)].into_iter().map(|(l, a, turn)| { let d = dir + turn.to_radians(); crate::sim::Wave { dir: vec2(-d.sin(), -d.cos()), height: h * a, length: len * l, steep } }).collect();
+        let t = lua.create_table()?;
+        for x in &waves { t.push(LuaValue::Table({ let q = lua.create_table()?; for v in [x.dir.x, x.dir.y, x.height, x.length] { q.push(v)?; } q }))?; }
+        w.resource_mut::<crate::sim::Sea>().list.retain(|x| x.entity != e);
+        w.resource_mut::<crate::sim::Sea>().list.push(crate::sim::Water { level, center: c.xz(), half, waves, flow, entity: e });
+        Ok(t)
+    }));
+    f!("materialHas", |_, (i, n): (f64, String)| with(|w| { let e = ent(w, i)?; let l = shown(w, e); Ok(l.iter().any(|x| w.resource::<assets::Assets_>().mat_specs.get(&x.1).is_some_and(|s| s.uniforms.iter().any(|u| u.0 == n)))) }));
+    f!("waterDepth", |_, p: V3| with(|w| { let t = w.resource::<Time<Virtual>>().elapsed_secs_wrapped(); Ok(w.resource::<crate::sim::Sea>().depth(p.0, t)) }));
+    f!("float", |_, (i, d): (f64, f32)| with(|w| { let e = ent(w, i)?; w.entity_mut(e).insert(crate::sim::Buoyancy(d.max(0.02))); Ok(()) }));
+    // Ropes and cloth
+    f!("strand", |lua, (name, t): (String, LuaTable)| with(|w| {
+        let o = Opts::new(Some(t), name.as_str());
+        let mesh = w.resource_mut::<Assets<Mesh>>().add(Mesh::from(Triangle3d::default()));
+        let mut s = if name == "rope" {
+            let l = o.get::<Vec<V3>>("points")?.unwrap_or_default();
+            crate::sim::Strand::rope(l.into_iter().map(|p| p.0).collect(), o.f("length", 1.0)?.max(0.01), o.f("radius", 0.02)?.max(0.001), mesh.clone())
+        } else {
+            let size = o.get::<V2>("size")?.map_or(vec2(2.0, 2.0), |v| v.0).max(Vec2::splat(0.01));
+            let cell = o.f("cell", size.max_element() / 20.0)?.max(size.max_element() / 60.0);
+            let n = (size / cell).round().max(Vec2::splat(2.0)).as_usizevec2() + 1;
+            let at = bevy::math::Affine3A::from_rotation_translation(o.get::<Rot>("rot")?.map_or(Quat::IDENTITY, |r| r.0), o.v3("pos", Vec3::ZERO)?);
+            crate::sim::Strand::cloth(at, size, n.x, n.y, o.f("stiffness", 0.5)?.clamp(0.0, 1.0), mesh.clone())
+        };
+        let (wide, tall) = (s.wide, s.tall);
+        // A pin is a place on it from 0 to 1, and what holds it there.
+        for p in o.get::<Vec<LuaTable>>("pins")?.unwrap_or_default() {
+            let (u, v): (f32, f32) = (p.get("u")?, p.get("v")?);
+            let i = (v.clamp(0.0, 1.0) * (tall - 1) as f32).round() as usize * wide + (u.clamp(0.0, 1.0) * (wide - 1) as f32).round() as usize;
+            let to = match p.get::<Option<f64>>("to")? { Some(x) => Some(ent(w, x)?), None => None };
+            let at = match p.get::<Option<V3>>("at")? { Some(a) => a.0, None => match to { Some(e) => world_tf(w, e).inverse().transform_point3(s.p[i]), None => s.p[i] } };
+            s.pins.push((i, to, at));
+        }
+        s.wind = o.v3("wind", Vec3::ZERO)?;
+        s.damp = o.f("damping", s.damp)?;
+        for x in o.get::<Vec<f64>>("ignore")?.unwrap_or_default() { s.ignore.push(ent(w, x)?); }
+        let v: Option<LuaValue> = o.get("material")?;
+        let name = match assets::swap(w, v.as_ref(), &[])? { assets::Swap::All(s) => s, _ => "#8a7a60 rough=0.9".into() };
+        let m = assets::material(w, lua, &name)?;
+        let shadows = o.flag("shadows", true)?;
+        o.finish()?;
+        let mut x = w.spawn((Owned, s, Name::new(name), Transform::IDENTITY, Visibility::default(), Mesh3d(mesh), bevy::camera::visibility::NoFrustumCulling));
+        if !shadows { x.insert(NotShadowCaster); }
+        m.insert(&mut x);
+        Ok(id(x.id()))
+    }));
+    f!("strandSet", |_, (i, k, v): (f64, String, LuaValue)| with(|w| {
+        let e = ent(w, i)?;
+        let Some(mut s) = w.get_mut::<crate::sim::Strand>(e) else { return err("not a rope or cloth") };
+        match (k.as_str(), &v) {
+            ("wind", LuaValue::Vector(p)) => s.wind = vec3(p.x(), p.y(), p.z()),
+            ("release", LuaValue::Nil) => s.pins.clear(),
+            ("release", v) => { let n = v.as_usize().unwrap_or(0); if n >= 1 && n <= s.pins.len() { s.pins.remove(n - 1); } }
+            _ => return err(unknown("rope or cloth", &k, ["wind", "release"].into_iter())),
+        }
+        Ok(())
+    }));
+    f!("strandPoint", |_, (i, u, v): (f64, f32, f32)| with(|w| { let e = ent(w, i)?; let Some(s) = w.get::<crate::sim::Strand>(e) else { return err("not a rope or cloth") }; let k = (v.clamp(0.0, 1.0) * (s.tall - 1) as f32).round() as usize * s.wide + (u.clamp(0.0, 1.0) * (s.wide - 1) as f32).round() as usize; Ok(V3(s.p[k])) }));
     f!("joint", |_, t: LuaTable| with(|w| {
         let o = Opts::new(Some(t), "joint");
         let (Some(a), Some(b)) = (o.get::<f64>("a")?, o.get::<f64>("b")?) else { return err("joint needs entities `a` and `b`") };

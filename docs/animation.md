@@ -47,3 +47,30 @@ e:ragdoll(vec3(0, 2, 4))                                     -- hands the body t
 e:destroy()
 ```
 `mask` is a bone (with everything below it) or a list. `additive = true` adds a clip on top. `e.animation` lists what is playing. Imported `.glb` clips keep their names; `world.modelInfo(id).clips` lists them.
+
+## State machines
+`animators/<name>.luau` says which clips play in which state and what leads from one to the next. `e:animator("name")` runs it; its fields are the parameters, so gameplay code only sets values.
+```lua file=animators/walker_doc.luau
+return {
+	params = { speed = 0, grounded = true, hit = false },
+	start = "move",
+	states = {
+		move = { blend = "speed", clips = { idle = 0, walk = 1.6, run = 5 } },     -- clips at values of a parameter; neighbours are mixed
+		air = { clip = "jump", fade = 0.1 },
+		hurt = { clip = "punch", loop = false, next = "move", enter = function(e, a) a.hit = false end },
+	},
+	rules = {                                                                      -- checked in order, every frame
+		{ from = "move", to = "air", when = function(a) return not a.grounded end },
+		{ from = "air", to = "move", when = function(a) return a.grounded end },
+		{ to = "hurt", when = function(a, seconds) return a.hit end, fade = 0.05 }, -- without `from`: from any state
+	},
+}
+```
+```lua run
+local d = world.spawn("droid", { name = "walker" })
+local a = d:animator("walker_doc")
+a.speed = 2.4
+a.hit = true
+world.after(0.1, function() assert(a:is("hurt") or a:is("move")) end)
+```
+`layer` and `mask` keep a second machine on part of the body: `d:animator({ layer = "arms", mask = "chest", states = ... })`. `a:go("state")` jumps, `a:is("state")` asks, `a:stop()` ends it.

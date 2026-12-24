@@ -1,7 +1,7 @@
 -- Approach: a pine forest three weeks after the fire, at sunrise.
 local look, hud, K = require("look"), require("hud"), require("kit")
 return {
-	env = {
+	env = { gi = false,
 		sky = "painted", top = "#9fb0bd", horizon = "#dfe3e4", ground = "#6b6a68", clouds = 0.25, cloudColor = "#e8e9ea",
 		sunElevation = 9, sunAzimuth = 52, sun = 0.95, sunColor = "#ffb47a", sunSoftness = 1.5, ambient = 1.35, shadowDistance = 60, cascades = 3,
 		fog = 0.017, fogColor = "#c3cbd0", fogSun = 0.9, exposure = 1.25, contrast = 1.16, saturation = 0.9, bloom = 0.16, ao = 1, aa = "taa", chroma = 0, vignette = 0, grain = 0,

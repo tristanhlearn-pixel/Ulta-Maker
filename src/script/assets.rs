@@ -316,6 +316,12 @@ pub fn material(world: &mut World, lua: &Lua, id: &str) -> LuaResult<Mat> {
         None => match quick_material(lua, id)? {
             // Some materials are called like a colour, such as "gold"; those are meant then.
             Some(s) if !(id.chars().all(char::is_alphanumeric) && super::list(world, "materials").iter().any(|m| m == id)) => s,
+            // The name of a texture is enough for a plain surface covered with it.
+            _ if !super::list(world, "materials").iter().any(|m| m == id) && super::list(world, "textures").iter().any(|m| m == id) => {
+                let t = lua.create_table()?;
+                t.set("texture", id)?; t.set("size", 2.0)?; t.set("triplanar", true)?; t.set("untile", 0.5)?;
+                material_spec(world, &format!("textures/{id}"), t)?
+            }
             _ => {
                 let t = super::load_def(world, "materials", id)?;
                 material_spec(world, &format!("materials/{id}"), t)?

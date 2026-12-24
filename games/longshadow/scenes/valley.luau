@@ -1,6 +1,6 @@
 -- Light four signal towers before night. Everything is placed on the terrain itself, so the map can be reshaped freely.
 return {
-	env = { sky = "atmosphere", sunElevation = 26, sunAzimuth = 160, sun = 1, ambient = 2.6, fog = 0.00030, fogColor = "#a9bccf", fogSun = 0.7, shadowDistance = 240, cascades = 4, exposure = 0.35, ao = 1, bloom = 0.14, contrast = 1.06, saturation = 1.06, aa = "taa", vignette = 0.12 },
+	env = { gi = false, sky = "atmosphere", sunElevation = 26, sunAzimuth = 160, sun = 1, ambient = 2.6, fog = 0.00030, fogColor = "#a9bccf", fogSun = 0.7, shadowDistance = 240, cascades = 4, exposure = 0.35, ao = 1, bloom = 0.14, contrast = 1.06, saturation = 1.06, aa = "taa", vignette = 0.12 },
 	terrain = "alps",
 	build = function(world)
 		local V, g, r = vec3, world.ground, rng(31)

@@ -31,21 +31,21 @@ pub struct Settings {
 }
 
 #[derive(Clone, Copy)]
-struct Surface {
+pub struct Surface {
     /// Stands for the material as written.
-    key: u64,
-    albedo: Vec3,
-    glow: Vec3,
+    pub key: u64,
+    pub albedo: Vec3,
+    pub glow: Vec3,
 }
 
-struct Lamp {
-    pos: Vec3,
-    dir: Vec3,
+pub struct Lamp {
+    pub pos: Vec3,
+    pub dir: Vec3,
     /// Radiance a white surface one metre away would reflect.
-    power: Vec3,
-    range: f32,
+    pub power: Vec3,
+    pub range: f32,
     /// Cosines of the outer and inner cone; -1 for omnidirectional.
-    cone: Vec2,
+    pub cone: Vec2,
 }
 
 struct Scene {
@@ -60,8 +60,31 @@ struct Scene {
 }
 
 /// Reflected radiance of a white surface under illuminance 1.0 in script units, where 1.0 is screen white.
-fn unit() -> f32 {
+pub fn unit() -> f32 {
     env::SUN_LUX / (std::f32::consts::PI * env::white())
+}
+
+/// One lamp for a surface point, chosen by how much it could contribute, which keeps levels with many
+/// lamps fast: the way to it, and its light corrected for the choice.
+pub fn pick_lamp(lamps: &[Lamp], p: Vec3, n: Vec3, rng: &mut Rng) -> Option<(Vec3, Vec3)> {
+    let mut total = 0.0;
+    let mut pick: Option<(&Lamp, Vec3, f32)> = None;
+    for l in lamps {
+        let to = l.pos - p;
+        let d2 = to.length_squared().max(0.01);
+        if d2 > l.range * l.range { continue; }
+        let w = to / d2.sqrt();
+        let c = n.dot(w);
+        if c <= 0.0 { continue; }
+        let cone = if l.cone.x <= -1.0 { 1.0 } else { ((-w.dot(l.dir) - l.cone.x) / (l.cone.y - l.cone.x).max(1e-4)).clamp(0.0, 1.0).powi(2) };
+        let window = (1.0 - (d2 / (l.range * l.range)).powi(2)).max(0.0).powi(2);
+        let e = l.power * (c * cone * window / d2);
+        let k = e.max_element();
+        if k <= 0.0 { continue; }
+        total += k;
+        if rng.f32() * total < k { pick = Some((l, e, k)); }
+    }
+    pick.map(|(l, e, k)| (l.pos - p, e * (total / k)))
 }
 
 impl Scene {
@@ -79,28 +102,9 @@ impl Scene {
         if c > 0.0 && self.sun.max_element() > 0.0 && !self.bvh.occluded(p, self.sun_dir, 2000.0) {
             out += self.sun * c;
         }
-        // One lamp per hit, chosen by how much it could contribute, keeps many-light levels fast.
-        let mut total = 0.0;
-        let mut pick: Option<(&Lamp, Vec3, f32)> = None;
-        for l in &self.lamps {
-            let to = l.pos - p;
-            let d2 = to.length_squared().max(0.01);
-            if d2 > l.range * l.range { continue; }
-            let w = to / d2.sqrt();
-            let c = n.dot(w);
-            if c <= 0.0 { continue; }
-            let cone = if l.cone.x <= -1.0 { 1.0 } else { ((-w.dot(l.dir) - l.cone.x) / (l.cone.y - l.cone.x).max(1e-4)).clamp(0.0, 1.0).powi(2) };
-            let window = (1.0 - (d2 / (l.range * l.range)).powi(2)).max(0.0).powi(2);
-            let e = l.power * (c * cone * window / d2);
-            let k = e.max_element();
-            if k <= 1e-6 { continue; }
-            total += k;
-            if rng.f32() * total < k { pick = Some((l, e, k)); }
-        }
-        if let Some((l, e, k)) = pick {
-            let to = l.pos - p;
+        if let Some((to, e)) = pick_lamp(&self.lamps, p, n, rng) {
             let d = to.length();
-            if !self.bvh.occluded(p, to / d, d - 0.02) { out += e * (total / k); }
+            if !self.bvh.occluded(p, to / d, d - 0.02) { out += e; }
         }
         out
     }
@@ -127,6 +131,15 @@ impl Scene {
         }
         (sum, behind, first)
     }
+}
+
+/// How a material looks to light, and whether light passes through it.
+pub fn look_of(w: &mut World, lua: &mlua::Lua, id: &str) -> Result<(Surface, bool), String> {
+    material(w, lua, id).map_err(|e| plain(&e))?;
+    let s = &w.resource::<Assets_>().mat_specs[id];
+    let clear = s.blend != crate::mat::Blend::Opaque && s.blend != crate::mat::Blend::Clip || s.transmission > 0.3;
+    let key = crate::gpu::hash((s.maps.id, [s.color.x, s.color.y, s.color.z, s.metal, s.average.x, s.average.y, s.average.z, s.emissive.x, s.emissive.y, s.emissive.z].map(f32::to_bits)));
+    Ok((Surface { key, albedo: (s.color.truncate() * s.maps.average * s.average).clamp(Vec3::ZERO, Vec3::splat(0.9)) * (1.0 - s.metal * 0.5), glow: s.emissive }, clear))
 }
 
 /// Everything that shapes the light, and a number for each object and lamp that changes when it does.
@@ -161,12 +174,7 @@ fn collect(w: &mut World, lo: Vec3, hi: Vec3) -> Result<(Geo, Vec<Surface>, Vec<
         let mut looks = Vec::new();
         for name in &g.mats {
             let id = swap.get(name).cloned().unwrap_or(name.clone());
-            material(w, &lua, &id).map_err(|e| plain(&e))?;
-            let s = &w.resource::<Assets_>().mat_specs[&id];
-            let avg = s.maps.average;
-            let clear = s.blend != crate::mat::Blend::Opaque && s.blend != crate::mat::Blend::Clip || s.transmission > 0.3;
-            let key = crate::gpu::hash((s.maps.id, [s.color.x, s.color.y, s.color.z, s.metal, s.average.x, s.average.y, s.average.z, s.emissive.x, s.emissive.y, s.emissive.z].map(f32::to_bits)));
-            looks.push((Surface { key, albedo: (s.color.truncate() * avg * s.average).clamp(Vec3::ZERO, Vec3::splat(0.9)) * (1.0 - s.metal * 0.5), glow: s.emissive }, clear));
+            looks.push(look_of(w, &lua, &id)?);
         }
         let base = all.pos.len() as u32;
         let first = surf.len();
@@ -186,22 +194,28 @@ fn collect(w: &mut World, lo: Vec3, hi: Vec3) -> Result<(Geo, Vec<Surface>, Vec<
         surf[first..].iter().for_each(|s: &Surface| s.key.hash(&mut h));
         keys.push(h.finish());
     }
-    let u = unit() / env::LIGHT_LUMENS;
-    let col = |c: Color| { let c = c.to_linear(); vec3(c.red, c.green, c.blue) };
-    let mut lamps = Vec::new();
     let fixed = |w: &World, e: Entity| { let mut x = Some(e); while let Some(k) = x { if w.get::<Movable>(k).is_some() || w.get::<env::MainCamera>(k).is_some() { return false; } x = w.get::<ChildOf>(k).map(|c| c.parent()); } true };
-    let pts: Vec<(Entity, PointLight)> = w.query::<(Entity, &PointLight)>().iter(w).map(|x| (x.0, x.1.clone())).collect();
-    for (e, l) in pts { if fixed(w, e) { lamps.push(Lamp { pos: world_tf(w, e).translation.into(), dir: Vec3::NEG_Y, power: col(l.color) * l.intensity * u, range: l.range, cone: Vec2::splat(-1.0) }); } }
-    let spots: Vec<(Entity, SpotLight)> = w.query::<(Entity, &SpotLight)>().iter(w).map(|x| (x.0, x.1.clone())).collect();
-    for (e, l) in spots { if fixed(w, e) { let t: Affine3A = world_tf(w, e); lamps.push(Lamp { pos: t.translation.into(), dir: t.transform_vector3(Vec3::NEG_Z).normalize(), power: col(l.color) * l.intensity * u, range: l.range, cone: vec2(l.outer_angle.cos(), l.inner_angle.cos()) }); } }
-    let rects: Vec<(Entity, RectLight)> = w.query::<(Entity, &RectLight)>().iter(w).map(|x| (x.0, x.1.clone())).collect();
-    for (e, l) in rects { if fixed(w, e) { let t: Affine3A = world_tf(w, e); lamps.push(Lamp { pos: t.translation.into(), dir: t.transform_vector3(Vec3::NEG_Z).normalize(), power: col(l.color) * l.intensity * u, range: l.range, cone: vec2(0.0, 0.9) }); } }
+    let lamps = lamps(w, fixed);
     for l in &lamps {
         let mut h = std::hash::DefaultHasher::new();
         ((l.pos * 64.0).round().as_ivec3(), (l.power * 64.0).round().as_ivec3(), (l.dir * 64.0).round().as_ivec3(), (l.cone * 256.0).round().as_ivec2()).hash(&mut h);
         keys.push(h.finish());
     }
     Ok((all, surf, lamps, keys))
+}
+
+/// The lamps for which `fixed` holds.
+pub fn lamps(w: &mut World, fixed: impl Fn(&World, Entity) -> bool) -> Vec<Lamp> {
+    let u = unit() / env::LIGHT_LUMENS;
+    let col = |c: Color| { let c = c.to_linear(); vec3(c.red, c.green, c.blue) };
+    let mut lamps = Vec::new();
+    let pts: Vec<(Entity, PointLight)> = w.query::<(Entity, &PointLight)>().iter(w).map(|x| (x.0, x.1.clone())).collect();
+    for (e, l) in pts { if fixed(w, e) { lamps.push(Lamp { pos: world_tf(w, e).translation.into(), dir: Vec3::NEG_Y, power: col(l.color) * l.intensity * u, range: l.range, cone: Vec2::splat(-1.0) }); } }
+    let spots: Vec<(Entity, SpotLight)> = w.query::<(Entity, &SpotLight)>().iter(w).map(|x| (x.0, x.1.clone())).collect();
+    for (e, l) in spots { if fixed(w, e) { let t: Affine3A = world_tf(w, e); lamps.push(Lamp { pos: t.translation.into(), dir: t.transform_vector3(Vec3::NEG_Z).normalize(), power: col(l.color) * l.intensity * u, range: l.range, cone: vec2(l.outer_angle.cos(), l.inner_angle.cos()) }); } }
+    let rects: Vec<(Entity, RectLight)> = w.query::<(Entity, &RectLight)>().iter(w).map(|x| (x.0, x.1.clone())).collect();
+    for (e, l) in rects { if fixed(w, e) { let t: Affine3A = world_tf(w, e); lamps.push(Lamp { pos: t.translation.into(), dir: t.transform_vector3(Vec3::NEG_Z).normalize(), power: col(l.color) * l.intensity * u, range: l.range, cone: vec2(0.0, 0.9) }); } }
+    lamps
 }
 
 /// Objects that will move or change, so must not be baked in.

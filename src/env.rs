@@ -82,6 +82,11 @@ pub struct Env {
     pub ao_radius: f32,
     pub ssr: bool,
     pub contact_shadows: bool,
+    /// Bounced light in real time.
+    pub gi: bool,
+    /// Distance between the points that hold it, near the camera.
+    pub gi_cell: f32,
+    pub gi_boost: f32,
     pub dof: Option<(f32, f32)>,
     pub motion_blur: f32,
     pub vignette: f32,
@@ -108,7 +113,7 @@ impl Default for Env {
             sun_elevation: 45.0, sun_azimuth: 35.0, sun_color: vec3(1.0, 0.95, 0.87), sun_intensity: 1.0, sun_shadows: true, sun_soft: 0.0, shadow_distance: 150.0, shadow_cascades: 4, shadow_size: 2048,
             ambient: 0.8, ambient_color: Vec3::ONE, ambient_flat: 0.0, fog_density: 0.0, fog_color: None, fog_sun: 0.6, volumetric: 0.0, volumetric_steps: 48, shafts: false, exposure: 0.0, auto_exposure: None,
             tonemap: Tonemapping::AcesFitted, contrast: 1.12, saturation: 1.08, temperature: 0.0, tint: 0.0, lift: Vec3::ZERO, gain: Vec3::ONE, grain: 0.0,
-            bloom: 0.12, bloom_threshold: 0.0, ao: 1.0, ao_radius: 0.6, ssr: false, contact_shadows: true, dof: None, motion_blur: 0.0, vignette: 0.0, chroma: 0.0, distortion: 0.0, sharpen: 0.0, aa: Aa::Taa,
+            bloom: 0.12, bloom_threshold: 0.0, ao: 1.0, ao_radius: 0.6, ssr: false, contact_shadows: true, gi: true, gi_cell: 1.0, gi_boost: 1.0, dof: None, motion_blur: 0.0, vignette: 0.0, chroma: 0.0, distortion: 0.0, sharpen: 0.0, aa: Aa::Taa,
         }
     }
 }
@@ -199,7 +204,7 @@ pub fn sky_probe(w: &mut World, cam: Entity) {
 fn at_quality(mut e: Env, q: u8) -> Env {
     match q {
         1 => {
-            e.ao = 0.0;
+            (e.ao, e.gi) = (0.0, false);
             (e.contact_shadows, e.ssr, e.dof, e.motion_blur, e.sun_soft) = (false, false, None, 0.0, 0.0);
             e.shadow_size = (e.shadow_size / 2).clamp(512, 1024);
             e.shadow_cascades = e.shadow_cascades.min(2);
@@ -316,6 +321,8 @@ fn apply(world: &mut World) {
         ColorGrading { global: ColorGradingGlobal { temperature: e.temperature, tint: e.tint, ..default() }, ..default() },
         DepthPrepass,
         NormalPrepass,
+        // The graphics card skips whatever is hidden behind something else.
+        bevy::render::occlusion_culling::OcclusionCulling,
     ));
     macro_rules! toggle {
         ($on:expr, $c:expr, $t:ty) => { if $on { c.insert($c); } else { c.remove::<$t>(); } };

@@ -1,7 +1,10 @@
 //! What an AI agent can do with the engine. Each operation takes JSON and returns text plus images,
 //! always including anything that went wrong meanwhile.
 pub mod docs;
+pub mod files;
+pub mod history;
 pub mod mcp;
+mod perf;
 pub mod sheet;
 
 use crate::app::{Engine, Root, TICK};
@@ -165,6 +168,7 @@ impl Session {
             "play" => self.play(a, &mut r),
             "inspect" => self.inspect(a, &mut r),
             "project" => self.project(a, &mut r),
+            "files" => self.files(a, &mut r),
             "docs" => docs::op(&self.root, a, &mut r),
             _ => Err(format!("unknown operation {op}")),
         };
@@ -224,6 +228,7 @@ impl Session {
             }
             self.game = Some(game.clone());
             self.stamp = stamp;
+            history::take(&self.root, &game, "changed");
             let e = self.engine.as_mut().unwrap();
             script::load_game(e.world(), &game, self.scene.as_deref())?;
             // Let physics build its structures and `start` code settle.
@@ -360,6 +365,12 @@ impl Session {
                 for c in shots.chunks(12) { r.images.push(sheet::encode(sheet::compose(c.to_vec()))); }
                 return Ok(());
             }
+            if let Some(name) = id.strip_prefix("sequences/") {
+                let out = film(e, name, &a, r);
+                // It moved things about, so the scene starts over next time.
+                self.stamp = None;
+                return out;
+            }
             return look_asset(e, id, &a, r);
         }
         let views = match (&a.views, &a.entity) {
@@ -382,9 +393,10 @@ impl Session {
     fn inspect(&mut self, a: Value, r: &mut Reply) -> Out {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct A { game: Option<String>, scene: Option<String>, entity: Option<String>, asset: Option<String>, tag: Option<String>, near: Option<[f32; 4]>, #[serde(default)] all: bool }
+        struct A { game: Option<String>, scene: Option<String>, entity: Option<String>, asset: Option<String>, tag: Option<String>, near: Option<[f32; 4]>, #[serde(default)] all: bool, #[serde(default)] performance: bool, size: Option<[u32; 2]> }
         let a: A = args(a)?;
         let e = self.open(a.game, a.scene, false, r)?;
+        if a.performance { let small = e.world().resource::<EnvState>().fast; return perf::report(e, a.size.map_or(if small { uvec2(640, 360) } else { uvec2(1920, 1080) }, UVec2::from), r); }
         let w = e.world();
         if let Some(id) = a.asset {
             let (kind, name) = id.split_once('/').ok_or("`asset` looks like \"models/tree\"")?;
@@ -409,7 +421,7 @@ impl Session {
     fn project(&mut self, a: Value, r: &mut Reply) -> Out {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct A { action: String, game: Option<String>, template: Option<String> }
+        struct A { action: String, game: Option<String>, template: Option<String>, to: Option<u32>, path: Option<String> }
         let a: A = args(a)?;
         match a.action.as_str() {
             "list" => {
@@ -433,10 +445,28 @@ impl Session {
                 let mut files = Vec::new();
                 tree(&to, &to, &mut files);
                 r.line(files.join("\n"));
+                history::take(&self.root, &g, "created");
+                self.game = Some(g);
+                self.scene = None;
+                self.stamp = None;
                 Ok(())
             }
             "check" => self.check(a.game, r),
-            k => Err(format!("unknown action \"{k}\". Use list, new or check")),
+            "history" | "restore" => {
+                let g = a.game.or_else(|| self.game.clone()).or_else(|| self.only_game()).ok_or("say which `game`")?;
+                if a.action == "history" {
+                    history::take(&self.root, &g, "changed");
+                    let l = history::list(&self.root, &g, 30);
+                    for (id, t) in &l { r.line(format!("{id}: {t}")); }
+                    r.line("`restore` with `to` = a number brings that state back, all of it or one `path`; the present one is kept too");
+                    return Ok(());
+                }
+                let to = a.to.ok_or("`to` is the number of a state from `history`")?;
+                let l = history::restore(&self.root, &g, to, a.path.as_deref())?;
+                r.line(if l.is_empty() { format!("nothing differs from state {to}") } else { format!("back to state {to}: {}", l.join(" ")) });
+                Ok(())
+            }
+            k => Err(format!("unknown action \"{k}\". Use list, new, check, history or restore")),
         }
     }
 
@@ -445,16 +475,11 @@ impl Session {
         let e = self.open(game, None, true, r)?;
         let (mut ok, mut bad) = (0, 0);
         let dir = e.world().resource::<script::Game>().dir.clone();
-        for kind in ["textures", "materials", "models", "prefabs", "anims", "scripts", "fx", "sounds", "terrains", "ui", "scenes"] {
+        for kind in ["textures", "materials", "models", "prefabs", "anims", "scripts", "fx", "sounds", "terrains", "sequences", "animators", "ui", "scenes"] {
             let mut own = Vec::new();
             tree(&dir.join(kind), &dir.join(kind), &mut own);
             for f in own.iter().filter_map(|f| f.strip_suffix(".luau")) {
-                let c = match kind {
-                    "models" => format!("world.modelInfo({f:?}) and nil"),
-                    "materials" => format!("__engine.checkMaterial({f:?})"),
-                    "sounds" => format!("world.sound({f:?}, {{volume=0}}) and nil"),
-                    k => format!("__engine.load({k:?}, {f:?}) and nil"),
-                };
+                let Some(c) = check_code(kind, f) else { continue };
                 match script::exec(e.world(), &c, Duration::from_secs(120)) {
                     Ok(_) => ok += 1,
                     Err(m) => { bad += 1; r.line(format!("FAIL {kind}/{f}: {m}")); }
@@ -482,6 +507,18 @@ impl Session {
         r.error = bad > 0;
         Ok(())
     }
+}
+
+/// Luau that builds one asset, failing if it cannot be.
+fn check_code(kind: &str, name: &str) -> Option<String> {
+    Some(match kind {
+        "models" => format!("world.modelInfo({name:?}) and nil"),
+        "materials" => format!("__engine.checkMaterial({name:?})"),
+        "sounds" => format!("world.sound({name:?}, {{volume=0}}) and nil"),
+        "lib" => format!("require({name:?}) and nil"),
+        "files" => return None,
+        k => format!("__engine.load({k:?}, {name:?}) and nil"),
+    })
 }
 
 fn truthy(v: &str) -> bool {
@@ -696,6 +733,25 @@ fn show_all(w: &mut World, v: Vec<Entity>) {
     for e in v { if let Ok(mut e) = w.get_entity_mut(e) { e.insert(Visibility::Inherited); } }
 }
 
+/// Plays a sequence in the scene and shows it as a strip of pictures.
+fn film(e: &mut Engine, name: &str, a: &Look, r: &mut Reply) -> Out {
+    let run = |e: &mut Engine, c: &str| script::exec(e.world(), c, Duration::from_secs(20));
+    let len: f64 = run(e, &format!("(function() __seq = world.sequence({name:?}) return __seq.length end)()"))?.parse().map_err(|_| "the sequence has no length")?;
+    let n = a.frames.unwrap_or(9).clamp(2, 24);
+    let size = a.size.map_or(uvec2(480, 270), UVec2::from);
+    let (mut shots, mut t) = (Vec::new(), 0.0);
+    for i in 0..n {
+        // The middle of each part, so the first is not black from fading in.
+        let want = len * (i as f64 + 0.5) / n as f64;
+        while t < want { e.frame(TICK); t += TICK; }
+        let k = settle(e, false);
+        shots.push((format!("{t:.1}s"), e.capture(size, k)?));
+    }
+    r.line(format!("{len:.1}s, {n} moments"));
+    r.sheet(shots);
+    Ok(())
+}
+
 /// Shows one asset by itself in a neutral studio, leaving the running scene untouched.
 fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     let (kind, name) = id.split_once('/').ok_or("`asset` looks like \"models/tree\", \"materials/brick\", \"textures/brick\" or \"anims/run\"")?;
@@ -709,7 +765,7 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     w.resource_mut::<script::Running>().0 = false;
     {
         let mut s = w.resource_mut::<EnvState>();
-        s.env = env::Env { cloud_cover: 0.35, sun_azimuth: 40.0, sun_elevation: 42.0, top: vec3(0.20, 0.30, 0.46), horizon: vec3(0.50, 0.55, 0.60), ground: vec3(0.20, 0.19, 0.18), shadow_distance: 60.0, ..default() };
+        s.env = env::Env { gi: false, cloud_cover: 0.35, sun_azimuth: 40.0, sun_elevation: 42.0, top: vec3(0.20, 0.30, 0.46), horizon: vec3(0.50, 0.55, 0.60), ground: vec3(0.20, 0.19, 0.18), shadow_distance: 60.0, ..default() };
         // Most effects give off light, which a dark stage shows best.
         if kind == "fx" { s.env = env::Env { top: vec3(0.03, 0.04, 0.06), horizon: vec3(0.07, 0.08, 0.11), ground: Vec3::splat(0.03), sun_intensity: 0.55, cloud_cover: 0.0, ..s.env.clone() }; }
         s.dirty = true;

@@ -51,6 +51,8 @@ pub fn ui(s: &mut Studio, full: &mut egui::Ui, acts: &mut Vec<Act>) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::primary(ui, "New game", true) { s.new_game = Some(NewGame { name: String::new(), template: "empty".into(), error: String::new() }); }
                 if ui.add(egui::Button::new("Open folder").min_size(vec2(90.0, 30.0))).clicked() { reveal(&s.root); }
+                let n = s.connect.on.iter().filter(|c| c.2).count();
+                if ui.add(egui::Button::new(if n > 0 { format!("AI connected ({n})") } else { "Connect an AI".into() }).min_size(vec2(110.0, 30.0))).on_hover_text("Let Claude, Codex, Cursor and others build in Ultra Maker from anywhere on this computer").clicked() { s.connect.refresh(&s.root); s.connect.open = true; }
             });
         });
         ui.label(RichText::new(s.root.display().to_string()).color(theme::DIM).small());
@@ -67,6 +69,63 @@ pub fn ui(s: &mut Studio, full: &mut egui::Ui, acts: &mut Vec<Act>) {
             if names.is_empty() { ui.label(RichText::new("No games yet. Press New game to make the first one.").color(theme::DIM)); }
         });
     });
+}
+
+/// The dialog that introduces the engine to the AI programs on this computer.
+pub struct Connect {
+    pub open: bool,
+    /// Place in the list of programs, whether it is installed, whether it is connected.
+    pub on: Vec<(usize, bool, bool)>,
+    said: Vec<(usize, String, bool)>,
+}
+
+impl Connect {
+    pub fn new(root: &Path) -> Connect {
+        let mut c = Connect { open: false, on: vec![], said: vec![] };
+        c.refresh(root);
+        c
+    }
+    fn refresh(&mut self, root: &Path) {
+        self.on = crate::connect::clients().iter().enumerate().map(|(i, c)| (i, c.installed(), c.connected(root))).collect();
+    }
+}
+
+pub fn connecting(s: &mut Studio, ctx: &egui::Context) {
+    if !s.connect.open { return; }
+    let (root, list) = (s.root.clone(), crate::connect::clients());
+    let c = &mut s.connect;
+    let mut again = false;
+    let m = egui::Modal::new("connect".into()).show(ctx, |ui| {
+        ui.set_width(520.0);
+        ui.heading("Connect an AI");
+        ui.label(RichText::new("Adds Ultra Maker to the program's own list of tools (MCP). From then on you can ask it to build here, whatever folder it runs in, and with this window open or closed.").color(theme::DIM));
+        ui.add_space(8.0);
+        for (i, installed, on) in c.on.clone() {
+            let p = &list[i];
+            egui::Frame::NONE.fill(theme::BG).corner_radius(6).inner_margin(8).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(p.name).strong().color(if installed { Color32::WHITE } else { theme::DIM }));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if on { ui.label(RichText::new("Connected").color(theme::GOOD)); }
+                        else if installed { if theme::primary(ui, "Connect", true) {
+                            c.said.retain(|x| x.0 != i);
+                            c.said.push(match p.connect(&root) { Ok(()) => (i, format!("Done. {}.", p.after), true), Err(e) => (i, e, false) });
+                            again = true;
+                        } } else { ui.label(RichText::new("not found on this computer").color(theme::DIM).small()); }
+                    });
+                });
+                for (_, t, ok) in c.said.iter().filter(|x| x.0 == i) { ui.label(RichText::new(t).color(if *ok { theme::GOOD } else { theme::BAD }).small()); }
+            });
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Copy settings for another program").on_hover_text("Any program that speaks MCP can use this").clicked() { ui.ctx().copy_text(crate::connect::snippet(&root)); }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| if ui.add(egui::Button::new("Close").min_size(vec2(80.0, 30.0))).clicked() { c.open = false; });
+        });
+    });
+    if m.should_close() { c.open = false; }
+    if again { c.refresh(&root); }
 }
 
 #[allow(clippy::too_many_arguments)]

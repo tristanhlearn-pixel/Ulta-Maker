@@ -1,6 +1,6 @@
 # Materials
 
-`materials/x.luau` returns a table. Use it with `geo:mat("x")` or `material = "x"` on an entity. For a plain colour write it directly: `"#8a8d90 metal=1 rough=0.3"` (also `glow`, `alpha`, `clearcoat`, `transmission`).
+`materials/x.luau` returns a table. Use it with `geo:mat("x")` or `material = "x"` on an entity. The name of a texture works there too, for a plain surface covered with it. For a plain colour write it directly: `"#8a8d90 metal=1 rough=0.3"` (also `glow`, `alpha`, `clearcoat`, `transmission`).
 
 | Key | Meaning (default) |
 |---|---|
@@ -20,12 +20,12 @@
 ## Shader code
 Code is WGSL statements placed inside the engine's shader, so lighting, shadows and fog still apply. Uniforms are available by name; `textures = { mask = "rust", bump = "rust:normal" }` adds samplers called `mask(uv)`.
 
-`surface` edits `s`: `albedo alpha normal rough metal emissive ao height reflectance clearcoat transmission subsurface unlit`. It reads `c`: `pos nrm wpos wnormal uv color view dist ao edge front tag` and `time`.
+`surface` edits `s`: `albedo alpha normal rough metal emissive ao height reflectance clearcoat transmission subsurface unlit through`. It reads `c`: `pos nrm wpos wnormal uv color view dist ao edge front tag` and `time`.
 `c.pos` is the place in the pattern in metres, following `space`: use it for noise, veins, grids and wear. `c.wpos` is always the place in the world: use it for distances to a point, height fog, a wave through the level.
 `vertex` moves `p` (world position) and `n`; it reads `lp` (local position), `origin`, `uv`, `color`, `time`.
 `light` edits the final `color: vec4<f32>` after lighting, for toon bands, rims or holograms; it reads `s` and `c`.
 `behind(c)` is the distance to whatever is seen through this surface: water depth, soft shields.
-`scene(c, offset, blur)` is the picture behind this surface, bent by `offset` (in screen heights) and blurred by 0..1: heat haze, cloaks, frosted glass, refraction. Its colours are final, so set `s.unlit = true` and `fog = false`.
+`scene(c, offset, blur)` is the picture behind this surface, bent by `offset` (in screen heights) and blurred by 0..1: heat haze, cloaks, frosted glass, refraction. Its colours are final: either set `s.unlit = true` and `fog = false`, or keep the lighting and put it in `s.through`, which is added as it is (water, wet glass).
 Your uniforms may be named like the engine's inputs; yours win.
 WGSL needs `let` for constants, `var` for variables, and floats with a decimal point.
 

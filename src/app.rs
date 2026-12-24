@@ -45,7 +45,7 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
     if headless {
         plugins = plugins.disable::<bevy::winit::WinitPlugin>().disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
     }
-    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, crate::post::plugin, crate::fx::plugin, crate::terrain::plugin, crate::audio::plugin, crate::ui::plugin, script::plugin)).init_resource::<crate::nav::Navs>().insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
+    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, crate::live::plugin, crate::sim::plugin, crate::post::plugin, crate::fx::plugin, crate::terrain::plugin, crate::audio::plugin, crate::ui::plugin, script::plugin)).init_resource::<crate::nav::Navs>().insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
     app.add_plugins((bevy::pbr::wireframe::WireframePlugin::default(), avian3d::prelude::PhysicsDebugPlugin));
     show_colliders(app.world_mut(), false);
     app.add_systems(PostUpdate, env::follow_camera.before(bevy::transform::TransformSystems::Propagate));
@@ -264,6 +264,11 @@ impl Engine {
         self.frame(0.0);
         while self.compiling() && start.elapsed() < Duration::from_secs(400) {
             std::thread::sleep(Duration::from_millis(4));
+            self.frame(0.0);
+        }
+        if self.world().resource::<env::EnvState>().env.gi {
+            crate::live::settle(self.world());
+            // One frame to hand the light to the graphics card.
             self.frame(0.0);
         }
         for _ in 0..settle {

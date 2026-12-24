@@ -2,6 +2,7 @@
 mod agent;
 mod anim;
 mod app;
+mod connect;
 mod audio;
 mod env;
 mod export;
@@ -10,6 +11,7 @@ mod pack;
 mod zip;
 mod fx;
 mod gi;
+mod live;
 mod gltf_in;
 mod gpu;
 mod ibl;
@@ -18,6 +20,7 @@ mod mat;
 mod nav;
 mod post;
 mod script;
+mod sim;
 mod studio;
 mod terrain;
 mod tex;
@@ -33,7 +36,8 @@ const HELP: &str = "Ultra Maker
   ultra edit <game> [scene]       open it in the editor
   ultra export <game> [windows] [mac] [linux] [all] [folder]
                                   make a program to give to people
-  ultra mcp                       MCP server for Claude Code, Codex and other agents (stdio)
+  ultra connect [all | program]   let the AI programs on this computer use the engine
+  ultra mcp                       the MCP server they start (stdio)
 
 The same operations agents use, from a shell (images are saved to .ultra/shots):
   ultra exec <game> '<luau>'      run code in the game and print the result
@@ -42,6 +46,7 @@ The same operations agents use, from a shell (images are saved to .ultra/shots):
   ultra inspect <game> [json]     describe the scene
   ultra check <game>              build every asset and report errors
   ultra new <game> [template]     create a game
+  ultra files <game> <json>       write, edit, read or search files, and see what was written
   ultra docs [topic | ?search]    read the manual
 
   --root <dir>                    folder holding games/ (default: nearest parent that has one)
@@ -79,6 +84,10 @@ fn main() {
             match export::command(&root, &a[1..]) { Ok(t) => print!("{t}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
             return;
         }
+        Some("connect") => {
+            match connect::cli(&root, &a[1..]) { Ok(t) => print!("{t}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
+            return;
+        }
         Some("package") => {
             match export::package(&PathBuf::from(arg(1).unwrap_or_default()), &PathBuf::from(arg(2).unwrap_or("dist".into()))) { Ok(t) => print!("{t}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
             return;
@@ -88,6 +97,7 @@ fn main() {
         Some("look") => ("look", with_game(parse(arg(2)))),
         Some("test") => ("play", with_game(match parse(arg(2)) { Value::Array(s) => json!({"steps": s}), v => v })),
         Some("inspect") => ("inspect", with_game(parse(arg(2)))),
+        Some("files") => ("files", with_game(parse(arg(2)))),
         Some("check") => ("project", with_game(json!({"action": "check"}))),
         Some("new") => ("project", { let mut v = with_game(json!({"action": "new"})); if let Some(t) = arg(2) { v["template"] = json!(t); } v }),
         Some("list") => ("project", json!({"action": "list"})),

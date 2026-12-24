@@ -252,7 +252,7 @@ pub fn unknown<'a>(what: &str, k: &str, valid: impl Iterator<Item = &'a str>) ->
     format!("{what}: unknown `{k}`.{hint} Valid: {}", v.join(", "))
 }
 
-fn distance(a: &str, b: &str) -> usize {
+pub fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.chars().enumerate() {
@@ -309,6 +309,7 @@ pub fn plain(e: &LuaError) -> String {
         msg = format!("{}: {msg}", spot(l));
         seen.push(spot(l));
     }
+    if let Some(m) = super::hints::explain(&msg) { msg = m; }
     for l in trace {
         let s = spot(&l);
         if !msg.contains(&s) && !seen.contains(&s) && seen.len() < 5 {

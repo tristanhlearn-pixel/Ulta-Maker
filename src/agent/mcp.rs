@@ -11,11 +11,42 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 pub struct Client {
     root: PathBuf,
     proc_: Option<(Child, ChildStdin, BufReader<ChildStdout>)>,
+    /// The game talked about last, for calls that are answered without the engine.
+    game: Option<String>,
 }
 
 impl Client {
     pub fn new(root: &Path) -> Self {
-        Client { root: root.into(), proc_: None }
+        Client { root: root.into(), proc_: None, game: None }
+    }
+
+    /// Where the engine's own complaints go, so that a crash can be explained.
+    fn trace(&self) -> Stdio {
+        if std::env::var_os("ULTRA_DEBUG").is_some() { return Stdio::inherit(); }
+        let f = self.log();
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        std::fs::File::create(f).map_or_else(|_| Stdio::null(), Stdio::from)
+    }
+
+    fn log(&self) -> PathBuf {
+        self.root.join(format!(".ultra/engine-{}.log", std::process::id()))
+    }
+
+    fn last_words(&self) -> String {
+        let t = std::fs::read_to_string(self.log()).unwrap_or_default();
+        let l: Vec<&str> = t.lines().collect();
+        l.iter().position(|l| l.contains("panicked at")).map_or(String::new(), |i| format!(":\n{}", l[i..(i + 4).min(l.len())].join("\n")))
+    }
+
+    /// Answers what needs only the disk here and now, and passes the rest to the engine.
+    fn answer(&mut self, op: &str, mut args: Value) -> Value {
+        if let Some(g) = args["game"].as_str() { self.game = Some(g.into()); }
+        if op == "docs" || op == "files" && args["action"].as_str().is_some_and(super::files::is_quiet) {
+            if op == "files" && args.get("game").is_none() && let Some(g) = &self.game { args["game"] = json!(g); }
+            return super::Session::new(&self.root).run(op, args).to_json();
+        }
+        if let (true, Some(g)) = (matches!(op, "files" | "project") && args.get("game").is_none() && args["action"] != "list", &self.game) { args["game"] = json!(g); }
+        self.call(op, args)
     }
 
     pub fn call(&mut self, op: &str, mut args: Value) -> Value {
@@ -26,7 +57,7 @@ impl Client {
             let fresh = self.proc_.is_none();
             if fresh {
                 let exe = std::env::current_exe().expect("own path");
-                match Command::new(exe).arg("engine").arg("--root").arg(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if std::env::var_os("ULTRA_DEBUG").is_some() { Stdio::inherit() } else { Stdio::null() }).spawn() {
+                match Command::new(exe).arg("engine").arg("--root").arg(&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(self.trace()).spawn() {
                     Ok(mut c) => { let (i, o) = (c.stdin.take().unwrap(), BufReader::new(c.stdout.take().unwrap())); self.proc_ = Some((c, i, o)); }
                     Err(e) => return json!({"text": format!("could not start the engine: {e}"), "error": true, "images": []}),
                 }
@@ -40,7 +71,7 @@ impl Client {
             let status = self.proc_.take().and_then(|(mut c, ..)| c.wait().ok());
             // A process that died while idle is simply restarted; one that died on this request is reported.
             if fresh || sent.is_ok() {
-                return json!({"text": format!("The engine crashed while running this ({}). It restarts on the next call. Set ULTRA_DEBUG=1 to see its output.", status.map_or("unknown".into(), |s| s.to_string())), "error": true, "images": []});
+                return json!({"text": format!("The engine crashed while running this ({}){}\nThis is a mistake in the engine, not in your files. It restarts on the next call; try another way.", status.map_or("unknown".into(), |s| s.to_string()), self.last_words()), "error": true, "images": []});
             }
         }
         json!({"text": "the engine keeps exiting", "error": true, "images": []})
@@ -53,20 +84,22 @@ impl Drop for Client {
             drop(i);
             let _ = c.kill();
             let _ = c.wait();
+            let _ = std::fs::remove_file(self.log());
         }
     }
 }
 
-const INSTRUCTIONS: &str = "Ultra Maker: a native 3D game engine you drive with code. Games live in games/<name>/ as Luau and WGSL text files; edit them with your normal file tools and the engine reloads them on the next call.
+const INSTRUCTIONS: &str = "Ultra Maker: a native 3D game engine you drive with code. A game is a folder of small Luau and WGSL text files: models, materials, textures, effects, scenes, scripts. Everything, from meshes to shaders, is made by writing one, and the engine reloads it at once.
 
-Work in this loop: edit files, `look` at the result, fix what looks wrong, `play` it with scripted input, repeat. Never call visual work done without looking at it.
+Work in this loop: write files with `files` (it builds them and shows you the result in the same answer), fix what looks wrong, `play` the game with scripted input, repeat. If you have file tools of your own and the games folder is within reach, they work too; then `look` at the result. Never call visual work done without looking at it.
 
 - Start with `docs` (no arguments lists topics; read `start` first, then the topic you need).
+- `files` writes, edits, reads, lists and searches the files of a game. Write several related files in one call.
 - `exec` runs Luau in the live game: query state, try an idea, spawn things. Prefer one exec that does several things over many small calls.
 - `look` renders the game view, any viewpoint, one entity, or one asset alone (asset: \"models/tree\").
 - `play` runs the game with simulated input and returns shots, logs and pass/fail checks.
 - `inspect` lists what is in the scene as text, which is cheaper than an image when you need positions or state.
-- `project` creates games, lists them, and `check` builds every asset to catch errors.
+- `project` creates games, lists them, builds every asset to catch errors (`check`), and goes back to any earlier state (`history`, `restore`), so you can experiment boldly.
 
 When the user has the editor open (`./ultra edit <game>`), `live: true` on `exec`, `look` and `inspect` works on that window. `inspect` with `live: true` tells you what they have selected (\"this\", \"that one\") and any changes they made by hand, which you should write into the files.
 
@@ -80,21 +113,24 @@ pub fn tools() -> Value {
         {"name": "docs", "description": "Read the engine manual. No arguments: list topics. topic: one page, or one section as \"page#section\". search: matching sections. Read \"start\" before your first game, and the relevant topic before using a system for the first time.",
          "annotations": {"readOnlyHint": true, "openWorldHint": false},
          "inputSchema": {"type": "object", "properties": {"topic": {"type": "string"}, "search": {"type": "string"}}}},
+        {"name": "files", "description": "Work with the files of a game. After write and edit the engine builds what changed and answers with its errors, facts (size, triangles, parts) and a picture of it, so no separate look is needed. Paths are inside the game, such as \"models/tree.luau\"; \"library/...\" can be read and listed too, and is worth reading for examples. action write: path + content, or files {path: content} for several at once. edit: path + old + new (exact text), or edits [{old, new, all}]. read: path or paths, optionally from (line) and lines. list: path (a folder). search: text, optionally path. delete: path. move: path + to.",
+         "annotations": {"destructiveHint": false, "openWorldHint": false},
+         "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["write", "edit", "read", "list", "search", "delete", "move"]}, "game": game, "path": {"type": "string"}, "content": {"type": "string"}, "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Several files at once: {\"models/a.luau\": \"return ...\", \"materials/b.luau\": \"return ...\"}"}, "old": {"type": "string"}, "new": {"type": "string"}, "edits": {"type": "array", "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}, "all": {"type": "boolean"}}, "required": ["old", "new"]}}, "paths": {"type": "array", "items": {"type": "string"}}, "from": {"type": "integer"}, "lines": {"type": "integer"}, "text": {"type": "string"}, "to": {"type": "string"}, "base64": {"type": "boolean", "description": "The content is base64, for pictures, sounds and .glb files."}, "look": {"type": "boolean", "description": "Set to false to skip the picture."}}, "required": ["action"]}},
         {"name": "exec", "description": "Run Luau in the live game and return the value. Has the full API (world, input, geo, sdf, poly, noise). An expression or statements with `return`. print() output and errors come back too. State persists between calls until files change or `fresh` is set. Example: return #world.all(\"enemy\"), world.find(\"player\").pos",
          "annotations": {"destructiveHint": false, "openWorldHint": false},
          "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}, "game": game, "scene": scene, "fresh": {"type": "boolean", "description": "Restart the scene first."}, "run": {"type": "number", "description": "Seconds of game time to simulate afterwards."}, "shot": {"type": "boolean", "description": "Also return a picture of the game view."}, "live": {"type": "boolean", "description": "Use the editor window the user has open instead of the private engine."}}, "required": ["code"]}},
-        {"name": "look", "description": "Render and return images. By default the current game view. entity: frame one entity from several sides. asset: show one asset alone in a studio, e.g. \"models/tree\", \"materials/brick\", \"textures/brick\", \"fx/explosion\" (a film strip over time), \"post/noir\", \"sounds/shot\" (waveform and spectrogram), \"files/car.glb\"; \"materials/*\" or \"fx/fire, fx/smoke\" shows several side by side; for animations use asset \"anims/run\" with anim set to a model name to get a film strip. Several views come back as one labelled sheet.",
+        {"name": "look", "description": "Render and return images. By default the current game view. entity: frame one entity from several sides. asset: show one asset alone in a studio, e.g. \"models/tree\", \"materials/brick\", \"textures/brick\", \"fx/explosion\" (a film strip over time), \"post/noir\", \"sequences/intro\" (a film strip of the cutscene in the scene), \"sounds/shot\" (waveform and spectrogram), \"files/car.glb\"; \"materials/*\" or \"fx/fire, fx/smoke\" shows several side by side; for animations use asset \"anims/run\" with anim set to a model name to get a film strip. Several views come back as one labelled sheet.",
          "annotations": {"readOnlyHint": true, "openWorldHint": false},
          "inputSchema": {"type": "object", "properties": {"live": {"type": "boolean", "description": "Use the editor window the user has open instead of the private engine."}, "game": game, "scene": scene, "entity": {"type": "string"}, "asset": {"type": "string"}, "params": {"type": "object", "description": "Model parameters for the asset preview."}, "anim": {"type": "string"}, "views": {"type": "array", "items": view, "maxItems": 12, "description": "Names (game, front, back, left, right, top, bottom, three-quarter, three-quarter-back, low, high) or {pos, look}."}, "mode": {"type": "string", "enum": ["lit", "wireframe", "colliders"]}, "distance": {"type": "number", "description": "Camera distance for named views."}, "frames": {"type": "integer", "description": "Frames in an animation or effect strip."}, "seconds": {"type": "number", "description": "Length of an effect strip."}, "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}, "high": {"type": "boolean", "description": "Wait for temporal effects to converge (slower)."}, "fresh": {"type": "boolean"}}}},
         {"name": "play", "description": "Playtest: run the game with simulated input at a fixed 60 steps per second. steps run in order: {wait:1} | {hold:[\"W\",\"Shift\"], for:2} | {tap:\"Space\"} | {press:\"W\"} | {release:\"W\"} | {look:[yawDegrees,pitchDegrees], for:0.3} | {cursor:[0.5,0.5]} | {wheel:1} | {shot:\"label\"} | {log:[\"expr\"]} | {expect:\"world.find('door').open\"} | {until:\"expr\", for:10} | {exec:\"code\"}. Returns a timeline of logs and pass/fail checks plus the shots. Restarts the scene first unless fresh is false.",
          "annotations": {"destructiveHint": false, "openWorldHint": false},
          "inputSchema": {"type": "object", "properties": {"game": game, "scene": scene, "steps": {"type": "array", "items": {"type": "object"}}, "fresh": {"type": "boolean"}, "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}, "required": ["steps"]}},
-        {"name": "inspect", "description": "Describe the running scene as text: entities (repeats are counted), positions, bodies, triangle counts, sun and camera. entity: every property and script variable of one entity. asset: \"models/x\" gives size, LODs, parts, bones and clips. Filter with tag or near:[x,y,z,radius].",
+        {"name": "inspect", "description": "Describe the running scene as text: entities (repeats are counted), positions, bodies, triangle counts, sun and camera. entity: every property and script variable of one entity. asset: \"models/x\" gives size, LODs, parts, bones and clips. Filter with tag or near:[x,y,z,radius]. performance: true measures a frame instead: time per render pass, scripts and physics, what is heaviest, and what to do about it.",
          "annotations": {"readOnlyHint": true, "openWorldHint": false},
-         "inputSchema": {"type": "object", "properties": {"live": {"type": "boolean", "description": "Use the editor window the user has open instead of the private engine."}, "game": game, "scene": scene, "entity": {"type": "string"}, "asset": {"type": "string"}, "tag": {"type": "string"}, "near": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}, "all": {"type": "boolean"}}}},
-        {"name": "project", "description": "Manage games. action \"list\"; \"new\" with game and template (empty, fps, topdown, openworld); \"check\" builds every asset in the game and reports all errors at once.",
+         "inputSchema": {"type": "object", "properties": {"live": {"type": "boolean", "description": "Use the editor window the user has open instead of the private engine."}, "game": game, "scene": scene, "entity": {"type": "string"}, "asset": {"type": "string"}, "tag": {"type": "string"}, "near": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}, "all": {"type": "boolean"}, "performance": {"type": "boolean"}}}},
+        {"name": "project", "description": "Manage games. action \"list\"; \"new\" with game and template (empty, fps, topdown, openworld); \"check\" builds every asset in the game and reports all errors at once; \"history\" lists the earlier states of its files, and \"restore\" brings one back (to: its number, path: only that file or folder). Every change is remembered automatically.",
          "annotations": {"destructiveHint": false, "openWorldHint": false},
-         "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "new", "check"]}, "game": game, "template": {"type": "string"}}, "required": ["action"]}}
+         "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "new", "check", "history", "restore"]}, "game": game, "template": {"type": "string"}, "to": {"type": "integer"}, "path": {"type": "string"}}, "required": ["action"]}}
     ])
 }
 
@@ -114,8 +150,7 @@ pub fn serve(root: &Path) {
                 let name = p["name"].as_str().unwrap_or_default();
                 if tools().as_array().unwrap().iter().any(|t| t["name"] == name) {
                     let args = if p["arguments"].is_null() { json!({}) } else { p["arguments"].clone() };
-                    // The manual needs no renderer.
-                    let r = if name == "docs" { super::Session::new(root).run("docs", args).to_json() } else { client.call(name, args) };
+                    let r = client.answer(name, args);
                     let mut content = vec![json!({"type": "text", "text": r["text"]})];
                     content.extend(r["images"].as_array().into_iter().flatten().map(|i| json!({"type": "image", "data": i, "mimeType": "image/jpeg"})));
                     Ok(json!({"content": content, "isError": r["error"]}))
