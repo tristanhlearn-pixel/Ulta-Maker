@@ -119,6 +119,9 @@ pub struct Studio {
     fly_speed: f32,
     frame: Option<(Vec3, f32)>,
     view: egui::Rect,
+    /// A dialog, a menu or a text field has the user's attention; the scene and the game must wait.
+    blocked: bool,
+    typing: bool,
     /// The left button went down in the scene and is still held.
     held: bool,
     /// What the scene is drawn into: the picture, its size and its name for the panels.
@@ -215,7 +218,7 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
         root: root.into(), page: Page::Hub, games: hub::cards(root), game: None, scene, scenes: vec![], playing: false, fly: true, selected: None, before: None, about: Value::Null, filter: String::new(), bottom: Bottom::Assets, show_ui: true,
         code: String::new(), history: vec![], back: 0, log: vec![], unread: 0, edits: Edits::default(), saved: Edits::default(), undo: vec![], redo: vec![], env,
         assets: Default::default(), tabs: vec![], tab: 0, thumbs: HashMap::new(), worker: worker::Worker::new(root), assistant: assistant::Assistant::new(), exporting: None, new_game: None, new_asset: None, leave: None, toast: None,
-        over_view: false, dragging: false, quit: false, pivot_dist: 10.0, fly_speed: 8.0, frame: None, view: egui::Rect::NOTHING, held: false, picture: None, next: None, newest: None, checked: Instant::now(), frame_ms: 16.0, styled: false,
+        over_view: false, dragging: false, quit: false, pivot_dist: 10.0, fly_speed: 8.0, frame: None, view: egui::Rect::NOTHING, blocked: false, typing: false, held: false, picture: None, next: None, newest: None, checked: Instant::now(), frame_ms: 16.0, styled: false,
     });
     app.add_plugins((EguiPlugin::default(), TransformGizmoPlugin));
     // Before any camera exists, or the first one would take the panels.
@@ -236,7 +239,7 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
     }
     app.add_systems(EguiPrimaryContextPass, draw);
     app.add_systems(Update, (quitting, keys, camera::fly, pick, link::serve, watch, record, assets::collect).chain());
-    app.init_resource::<RealCursor>().init_schedule(CursorBack);
+    app.init_resource::<RealInput>().init_schedule(CursorBack);
     app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_after(PostUpdate, CursorBack);
     app.add_systems(CursorBack, (cursor_out, view_setup).chain());
     app.add_systems(PreUpdate, cursor_in.after(bevy_egui::EguiPreUpdateSet::BeginPass).before(crate::ui::Clicks));
@@ -271,6 +274,8 @@ fn draw(world: &mut World, params: &mut bevy::ecs::system::SystemState<EguiConte
             Page::Edit => panels::ui(world, s, &mut full, &mut acts),
         }
         hub::dialogs(s, &ctx, &mut acts);
+        s.blocked = s.exporting.is_some() || s.new_game.is_some() || s.new_asset.is_some() || s.leave.is_some() || egui::Popup::is_any_open(&ctx);
+        s.typing = ctx.egui_wants_keyboard_input();
     });
     for a in acts { act(world, a); }
 }
@@ -521,7 +526,11 @@ fn drop_asset(world: &mut World, id: &str, at: Option<(f32, f32)>) {
     let (p, hit) = match r { Some(r) => landing(world, r), None => (ahead(world), None) };
     let short = name.rsplit('/').next().unwrap_or(name);
     match kind {
-        "models" => act(world, Act::Add(json!({"name": short, "model": name, "pos": edits::vec3(p)}))),
+        "models" => {
+            // Standing on the spot, wherever the model's own origin is.
+            let low = value(world, &format!("return world.modelInfo({}).min.y", edits::quote(name))).ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            act(world, Act::Add(json!({"name": short, "model": name, "pos": edits::vec3(p - Vec3::Y * low)})));
+        }
         "prefabs" => act(world, Act::Add(json!({"prefab": name, "pos": edits::vec3(p)}))),
         "fx" => act(world, Act::Add(json!({"name": short, "fx": name, "pos": edits::vec3(p)}))),
         "materials" => {
@@ -589,6 +598,7 @@ fn describe(world: &mut World) {
 
 /// Loads a scene. `keep` continues with the present hand edits instead of those on disk.
 fn load(world: &mut World, scene: Option<String>, keep: bool) {
+    let was = if keep { key_of(world) } else { String::new() };
     select(world, None);
     let Some(game) = world.resource::<Studio>().game.clone() else { return };
     let same = world.resource::<Studio>().scene == scene && scene.is_some();
@@ -614,6 +624,8 @@ fn load(world: &mut World, scene: Option<String>, keep: bool) {
         if let (true, Some(v), Ok(mut t)) = (same, view, world.query_filtered::<&mut Transform, With<MainCamera>>().single_mut(world)) { *t = v; }
         else { frame_all(world); }
     }
+    // The same thing stays selected, though it was made anew.
+    if !was.is_empty() && let Ok(v) = value(world, &format!("for _, e in world.all() do if rawget(e, \"_key\") == {} then return e.id end end return nil", edits::quote(&was))) && let Some(id) = v.as_f64() { select(world, Entity::try_from_bits(id as u64)); }
 }
 
 /// First look at a scene: the game's own camera if it has placed one, else everything at once.
@@ -685,10 +697,11 @@ fn save(world: &mut World) {
     if let Some(e) = bad { s.toast(e, false); } else if ok { s.toast("Saved", true); }
 }
 
-fn keys(world: &mut World, params: &mut bevy::ecs::system::SystemState<EguiContexts>) {
+fn keys(world: &mut World) {
     if world.resource::<Studio>().page != Page::Edit { return; }
-    let typing = params.get_mut(world).is_ok_and(|mut c| c.ctx_mut().is_ok_and(|c| c.egui_wants_keyboard_input()));
-    let k = world.resource::<ButtonInput<KeyCode>>().clone();
+    let typing = world.resource::<Studio>().typing;
+    if world.resource::<Studio>().blocked { return; }
+    let k = world.resource::<RealInput>().keys.clone();
     let look = world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Right);
     // A quick chord can begin and end within one slow frame.
     let held = |l: &[KeyCode]| l.iter().any(|c| k.pressed(*c) || k.just_pressed(*c));
@@ -838,23 +851,31 @@ fn view_setup(world: &mut World) {
 
 /// Everything that asks the window for the pointer means the scene, not the panels around it. During
 /// the update the window answers in the scene's own coordinates.
-fn cursor_in(s: Res<Studio>, mut keep: ResMut<RealCursor>, mut win: Query<&mut Window, With<PrimaryWindow>>) {
+fn cursor_in(mut s: ResMut<Studio>, mut keep: ResMut<RealInput>, mut win: Query<&mut Window, With<PrimaryWindow>>, mut keys: ResMut<ButtonInput<KeyCode>>) {
     let Ok(mut w) = win.single_mut() else { return };
-    keep.0 = w.cursor_position();
+    keep.cursor = w.cursor_position();
+    keep.keys = keys.clone();
     if s.page != Page::Edit { return; }
-    let Some(p) = keep.0 else { return };
+    // Keys pressed in a dialog or a text field are not meant for the game.
+    if s.blocked || s.typing { keys.reset_all(); }
+    let Some(p) = keep.cursor else { return };
     let at = p - vec2(s.view.min.x, s.view.min.y);
     // Outside the scene there is no pointer, except while something is being dragged.
+    s.over_view = s.tab == 0 && !s.blocked && s.view.contains(egui::pos2(p.x, p.y));
     let inside = s.over_view || s.held;
     w.bypass_change_detection().set_cursor_position(inside.then_some(at));
 }
 
-fn cursor_out(keep: Res<RealCursor>, mut win: Query<&mut Window, With<PrimaryWindow>>) {
-    if let Ok(mut w) = win.single_mut() { w.bypass_change_detection().set_cursor_position(keep.0); }
+fn cursor_out(keep: Res<RealInput>, mut win: Query<&mut Window, With<PrimaryWindow>>) {
+    if let Ok(mut w) = win.single_mut() { w.bypass_change_detection().set_cursor_position(keep.cursor); }
 }
 
+/// The window's own pointer and keys, before the game's view of them.
 #[derive(Resource, Default)]
-struct RealCursor(Option<Vec2>);
+struct RealInput {
+    cursor: Option<Vec2>,
+    keys: ButtonInput<KeyCode>,
+}
 
 #[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct CursorBack;

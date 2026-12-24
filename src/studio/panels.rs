@@ -8,10 +8,8 @@ use bevy_egui::egui::{self, Color32, RichText, vec2};
 use serde_json::{Value, json};
 
 pub fn ui(world: &mut World, s: &mut Studio, full: &mut egui::Ui, acts: &mut Vec<Act>) {
-    s.over_view = false;
     if !s.show_ui {
         s.view = full.ctx().content_rect();
-        s.over_view = true;
         scene(s, full);
         return;
     }
@@ -34,7 +32,6 @@ pub fn ui(world: &mut World, s: &mut Studio, full: &mut egui::Ui, acts: &mut Vec
         if s.tab > 0 { ui.add_space(2.0); assets::editor(s, ui, acts); s.view = egui::Rect::NOTHING; return; }
         s.view = ui.available_rect_before_wrap();
         let r = ui.interact(s.view, egui::Id::new("scene view"), egui::Sense::hover());
-        s.over_view = r.contains_pointer() && !ui.ctx().egui_is_using_pointer();
         scene(s, ui);
         if let (Some(d), Some(p)) = (r.dnd_release_payload::<assets::Drag>(), ui.ctx().pointer_interact_pos()) { acts.push(Act::Drop(d.0.clone(), Some((p.x - s.view.min.x, p.y - s.view.min.y)))); }
         if egui::DragAndDrop::has_payload_of_type::<assets::Drag>(ui.ctx()) && r.contains_pointer() { ui.painter().rect_stroke(s.view.shrink(1.0), 0.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside); }
@@ -236,7 +233,7 @@ fn inspector(world: &mut World, s: &mut Studio, ui: &mut egui::Ui, acts: &mut Ve
         // Models built with their own params carry them after a question mark.
         let (id, tris) = (m.id.split('?').next().unwrap_or("").to_string(), m.model.geo.tri_count());
         ui.horizontal(|ui| {
-            ui.label(if id.is_empty() { "made in the scene".to_string() } else { id.clone() });
+            ui.label(if id.is_empty() || id.starts_with("inline") { "made in the scene".to_string() } else { id.clone() });
             ui.label(RichText::new(format!("{tris} triangles")).color(theme::DIM).small());
             if s.assets.items.iter().any(|i| i.kind == "models" && i.name == id) && ui.small_button("Edit").clicked() { acts.push(Act::Edit(format!("models/{id}"))); }
         });

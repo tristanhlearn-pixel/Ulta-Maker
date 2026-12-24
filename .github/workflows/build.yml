@@ -9,23 +9,28 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
+env:
+  ULTRA_MUTE: 1
+  ULTRA_TEXTURES: 512
+  # Prints a picture into the log as text, for reviewers who can only read that.
+  SHOW: 'show() { for f in "$@"; do echo "PICTURE $f"; base64 < "$f" | tr -d "\n\r" | fold -w 3000; echo; echo END; done; }'
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: windows, os: windows-latest, target: x86_64-pc-windows-msvc, file: ultra.exe }
-          - { name: mac-arm, os: macos-latest, target: aarch64-apple-darwin, file: ultra }
-          - { name: mac-intel, os: macos-latest, target: x86_64-apple-darwin, file: ultra }
+          - { name: windows, os: windows-latest, file: ultra.exe }
           # The oldest Linux still supported, so the program also runs on newer ones.
-          - { name: linux, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, file: ultra }
+          - { name: linux, os: ubuntu-22.04, file: ultra }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - if: matrix.name == 'linux'
         run: sudo apt-get update && sudo apt-get install -y clang mold libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libdbus-1-dev libfontconfig-dev
+      - run: rustup update stable && rustup default stable
       - uses: actions/cache@v4
         with:
           path: |
@@ -34,87 +39,77 @@ jobs:
             target
           key: ${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: ${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
-      - run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:
           name: player-${{ matrix.name }}
-          path: target/${{ matrix.target }}/release/${{ matrix.file }}
+          path: target/release/${{ matrix.file }}
           if-no-files-found: error
 
-  # Starts the finished program on each system and takes pictures with it.
+  # Starts the finished program in an empty folder, where it has to bring everything itself.
   try:
     needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: windows, os: windows-latest, player: windows, file: ultra.exe }
-          - { name: mac, os: macos-latest, player: mac-arm, file: ultra }
-          - { name: linux, os: ubuntu-24.04, player: linux, file: ultra }
+          - { name: windows, os: windows-latest, file: ultra.exe }
+          - { name: linux, os: ubuntu-24.04, file: ultra }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     defaults: { run: { shell: bash } }
-    env: { ULTRA_MUTE: 1, ULTRA_TEXTURES: 512, ULTRA_HOME: work }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: "player-${{ matrix.player }}", path: bin }
-      - if: matrix.name == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libasound2t64 libwayland-client0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 gdb
-      # If the program dies on the software renderer, say where.
+        with: { name: "player-${{ matrix.name }}", path: bin }
       - if: matrix.name == 'linux'
         run: |
+          sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libasound2t64 libwayland-client0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 gdb
+          # If the program dies on the software renderer, say where.
           chmod +x bin/ultra; mkdir probe
-          bin/ultra --root "$PWD/probe" look sandbox '{"size":[320,180]}' || gdb -q -batch -ex 'handle SIGPIPE nostop' -ex run -ex 'bt 25' -ex 'x/6i $pc' -ex 'info registers' -ex 'info sharedlibrary' --args bin/ultra --root "$PWD/probe" look sandbox '{"size":[320,180]}' 2>&1 | grep -v ALSA | tail -150
-      - run: |
-          chmod +x bin/${{ matrix.file }}
-          U="$PWD/bin/${{ matrix.file }}"
-          mkdir work && cd work
-          # In an empty folder it has to bring everything itself.
-          "$U" --root "$PWD" list
-          "$U" --root "$PWD" look sandbox '{"scene":"main","size":[960,540]}' | tee look.txt
-          "$U" --root "$PWD" look sandbox '{"asset":"fx/explosion"}' >> look.txt && mv .ultra/shots/look-0.jpg effect.jpg
-          "$U" --root "$PWD" look sandbox '{"scene":"gallery","size":[960,540]}' >> look.txt && mv .ultra/shots/look-0.jpg gallery.jpg
-          "$U" --root "$PWD" look sandbox '{"scene":"main","size":[960,540]}' >> look.txt
-          ! grep -E "ERROR" look.txt
-          # Pictures go into the log as text as well, for reviewers who can only read that.
-          for f in .ultra/shots/look-0.jpg effect.jpg gallery.jpg; do echo "PICTURE $f"; base64 < $f | tr -d '\n\r' | fold -w 3000; echo; echo "END"; done
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: seen-on-${{ matrix.name }}
-          path: |
-            work/look.txt
-            work/effect.jpg
-            work/.ultra/shots/*.jpg
-          include-hidden-files: true
+          bin/ultra --root "$PWD/probe" look sandbox '{"scene":"main","size":[320,180]}' || gdb -q -batch -ex 'handle SIGPIPE nostop' -ex run -ex 'bt 25' -ex 'x/6i $pc' -ex 'info registers' -ex 'info sharedlibrary' --args bin/ultra --root "$PWD/probe" look sandbox '{"scene":"main","size":[320,180]}' 2>&1 | grep -v ALSA | tail -150
+      - run: bash .github/try.sh "$PWD/bin/${{ matrix.file }}"
 
-  downloads:
-    needs: build
+  # Mac machines are scarce, so one does everything: both kinds of processor, the try-out, and the
+  # downloads, which need programs signed the way only a Mac can.
+  mac:
     runs-on: macos-latest
+    timeout-minutes: 150
+    env: { GH_TOKEN: "${{ github.token }}" }
     steps:
-      - uses: actions/download-artifact@v4
-        with: { path: in }
-      - run: |
-          mkdir players
-          cp in/player-windows/ultra.exe players/windows.exe
-          cp in/player-linux/ultra players/linux
-          lipo -create in/player-mac-arm/ultra in/player-mac-intel/ultra -output players/mac
-          codesign --force --sign - players/mac
-          chmod +x players/mac
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: mac-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked --target aarch64-apple-darwin
+      - run: bash .github/try.sh "$PWD/target/aarch64-apple-darwin/release/ultra"
+      - run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Collect the programs of the other systems
+        run: |
+          for p in windows linux; do until gh run download "$GITHUB_RUN_ID" -n "player-$p" -D "in/$p" 2>/dev/null; do sleep 30; done; done
+          mkdir players && cp in/windows/ultra.exe players/windows.exe && cp in/linux/ultra players/linux
+          lipo -create target/aarch64-apple-darwin/release/ultra target/x86_64-apple-darwin/release/ultra -output players/mac
+          codesign --force --sign - players/mac && chmod +x players/mac
+      - name: Make the downloads
+        run: |
           ./players/mac package players dist
-          # Sign the application as a whole, which only a Mac can do.
           cd dist && ditto -x -k Ultra-Maker-Mac.zip app && rm Ultra-Maker-Mac.zip
           codesign --force --deep --sign - "app/Ultra Maker.app"
           codesign --verify --deep --strict "app/Ultra Maker.app"
           ditto -c -k --keepParent "app/Ultra Maker.app" Ultra-Maker-Mac.zip && rm -r app
           ls -la
       - name: Export a game for every system from this one
-        env: { ULTRA_MUTE: 1, ULTRA_TEXTURES: 512 }
         run: |
           mkdir -p work/.ultra/players/{windows,linux} && cp players/windows.exe work/.ultra/players/windows/ultra.exe && cp players/linux work/.ultra/players/linux/ultra
           ./players/mac --root "$PWD/work" export sandbox all "$PWD/exported"
+          codesign --verify --deep exported/Sandbox.app
+          eval "$SHOW"; ULTRA_SHOT="$PWD/exported.jpg" ./exported/Sandbox.app/Contents/MacOS/sandbox && show exported.jpg
           ditto -c -k --keepParent exported/Sandbox.app exported/mac.zip && rm -r exported/Sandbox.app
           ls -la exported
       - uses: actions/upload-artifact@v4
@@ -126,17 +121,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: Ultra-Maker-Linux, path: dist/Ultra-Maker-Linux.zip, compression-level: 0 }
 
-  # The exported games have to start on their own systems.
+  # Games exported on the Mac have to start on the other systems.
   exported:
-    needs: downloads
+    needs: mac
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-24.04]
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults: { run: { shell: bash } }
-    env: { ULTRA_MUTE: 1, ULTRA_TEXTURES: 512 }
     steps:
       - uses: actions/download-artifact@v4
         with: { name: exported, path: . }
@@ -144,11 +138,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libasound2t64 libwayland-client0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3
       - run: |
           export ULTRA_SHOT="$PWD/shot.jpg"
-          case $RUNNER_OS in
-            Windows)
-              powershell -Command "(Get-Item Sandbox.exe).VersionInfo | Format-List ProductName, ProductVersion, FileDescription"
-              ./Sandbox.exe ;;
-            macOS) ditto -x -k mac.zip . && codesign --verify --deep Sandbox.app && ./Sandbox.app/Contents/MacOS/sandbox ;;
-            Linux) chmod +x sandbox-linux && ./sandbox-linux ;;
-          esac
-          echo "PICTURE exported"; base64 < shot.jpg | tr -d '\n\r' | fold -w 3000; echo; echo "END"
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -Command "(Get-Item Sandbox.exe).VersionInfo | Format-List ProductName, ProductVersion, FileDescription"
+            ./Sandbox.exe
+          else
+            chmod +x sandbox-linux && ./sandbox-linux
+          fi
+          eval "$SHOW"; show shot.jpg

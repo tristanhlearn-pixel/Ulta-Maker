@@ -222,6 +222,7 @@ fn export_dialog(s: &mut Studio, ctx: &egui::Context) {
                 ui.add_enabled(has, egui::Checkbox::new(&mut e.pick[i], label)).on_disabled_hover_text("The player for this system comes with the full download of Ultra Maker");
                 if !has { e.pick[i] = false; }
             }
+            if Target::ALL.iter().any(|t| export::player(&s.root, *t).is_none()) { ui.label(RichText::new("The others need the full download of Ultra Maker, which carries the programs for every system.").color(theme::DIM).small()); }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if theme::primary(ui, "Export", e.pick.contains(&true)) {
