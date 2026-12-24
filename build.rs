@@ -13,8 +13,8 @@ fn main() {
         return;
     }
     let mut w = pack::Writer::new(Vec::new());
-    // Hidden files, bakes and tests of single parts are not worth carrying.
-    let skip = |n: &str| n.starts_with('.') || n == "baked";
+    // Baked light comes along: working it out again would keep people waiting.
+    let skip = |n: &str| n.starts_with('.');
     for d in ["library", "templates", "docs", "games"] {
         println!("cargo::rerun-if-changed={d}");
         w.add_dir(Path::new(d), d, &skip).unwrap();

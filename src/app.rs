@@ -75,6 +75,7 @@ pub struct Saves(pub std::path::PathBuf);
 
 /// Runs an exported game. It has no console, so problems go to a log beside its saves.
 pub fn run_bundle(b: crate::home::Bundle) {
+    crate::gi::FINISHED.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::create_dir_all(&b.saves);
     let log = b.saves.join("log.txt");
     let _ = std::fs::write(&log, "");

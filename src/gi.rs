@@ -32,6 +32,8 @@ pub struct Settings {
 
 #[derive(Clone, Copy)]
 struct Surface {
+    /// Stands for the material as written.
+    key: u64,
     albedo: Vec3,
     glow: Vec3,
 }
@@ -127,11 +129,13 @@ impl Scene {
     }
 }
 
-fn collect(w: &mut World, lo: Vec3, hi: Vec3) -> Result<(Geo, Vec<Surface>, Vec<Lamp>), String> {
+/// Everything that shapes the light, and a number for each object and lamp that changes when it does.
+fn collect(w: &mut World, lo: Vec3, hi: Vec3) -> Result<(Geo, Vec<Surface>, Vec<Lamp>, Vec<u64>), String> {
     let lua = w.non_send::<crate::script::Vm>().lua.clone();
     let mut roots: Vec<(Entity, std::sync::Arc<crate::script::assets::Model>)> = w.query::<(Entity, &ModelRef)>().iter(w).map(|(e, m)| (e, m.model.clone())).collect();
     roots.sort_by_key(|r| r.0);
     let (mut all, mut surf) = (Geo::new(), Vec::new());
+    let mut keys = Vec::new();
     for (e, m) in roots {
         // Only what stays put may leave a permanent mark on the lighting.
         let mut x = Some(e);
@@ -161,9 +165,11 @@ fn collect(w: &mut World, lo: Vec3, hi: Vec3) -> Result<(Geo, Vec<Surface>, Vec<
             let s = &w.resource::<Assets_>().mat_specs[&id];
             let avg = s.maps.average;
             let clear = s.blend != crate::mat::Blend::Opaque && s.blend != crate::mat::Blend::Clip || s.transmission > 0.3;
-            looks.push((Surface { albedo: (s.color.truncate() * avg * s.average).clamp(Vec3::ZERO, Vec3::splat(0.9)) * (1.0 - s.metal * 0.5), glow: s.emissive }, clear));
+            let key = crate::gpu::hash((s.maps.id, [s.color.x, s.color.y, s.color.z, s.metal, s.average.x, s.average.y, s.average.z, s.emissive.x, s.emissive.y, s.emissive.z].map(f32::to_bits)));
+            looks.push((Surface { key, albedo: (s.color.truncate() * avg * s.average).clamp(Vec3::ZERO, Vec3::splat(0.9)) * (1.0 - s.metal * 0.5), glow: s.emissive }, clear));
         }
         let base = all.pos.len() as u32;
+        let first = surf.len();
         all.pos.extend(&g.pos);
         for t in 0..g.tri_count() {
             let (s, clear) = looks[g.tri_mat[t] as usize];
@@ -171,8 +177,14 @@ fn collect(w: &mut World, lo: Vec3, hi: Vec3) -> Result<(Geo, Vec<Surface>, Vec<
             let v = [0, 1, 2].map(|k| g.idx[t * 3 + k]);
             all.idx.extend(v.map(|i| i + base));
             let c = (g.col[v[0] as usize] + g.col[v[1] as usize] + g.col[v[2] as usize]).truncate() / 3.0;
-            surf.push(Surface { albedo: s.albedo * c.min(Vec3::ONE), glow: s.glow * c });
+            surf.push(Surface { key: crate::gpu::hash((s.key, (c * 64.0).round().as_ivec3())), albedo: s.albedo * c.min(Vec3::ONE), glow: s.glow * c });
         }
+        // Rounded, and made from definitions instead of drawn textures, so that other processors and
+        // graphics cards come to the same key and can use light that was baked elsewhere.
+        let mut h = std::hash::DefaultHasher::new();
+        g.pos.iter().for_each(|p| (p * 256.0).round().as_ivec3().hash(&mut h));
+        surf[first..].iter().for_each(|s: &Surface| s.key.hash(&mut h));
+        keys.push(h.finish());
     }
     let u = unit() / env::LIGHT_LUMENS;
     let col = |c: Color| { let c = c.to_linear(); vec3(c.red, c.green, c.blue) };
@@ -184,7 +196,12 @@ fn collect(w: &mut World, lo: Vec3, hi: Vec3) -> Result<(Geo, Vec<Surface>, Vec<
     for (e, l) in spots { if fixed(w, e) { let t: Affine3A = world_tf(w, e); lamps.push(Lamp { pos: t.translation.into(), dir: t.transform_vector3(Vec3::NEG_Z).normalize(), power: col(l.color) * l.intensity * u, range: l.range, cone: vec2(l.outer_angle.cos(), l.inner_angle.cos()) }); } }
     let rects: Vec<(Entity, RectLight)> = w.query::<(Entity, &RectLight)>().iter(w).map(|x| (x.0, x.1.clone())).collect();
     for (e, l) in rects { if fixed(w, e) { let t: Affine3A = world_tf(w, e); lamps.push(Lamp { pos: t.translation.into(), dir: t.transform_vector3(Vec3::NEG_Z).normalize(), power: col(l.color) * l.intensity * u, range: l.range, cone: vec2(0.0, 0.9) }); } }
-    Ok((all, surf, lamps))
+    for l in &lamps {
+        let mut h = std::hash::DefaultHasher::new();
+        ((l.pos * 64.0).round().as_ivec3(), (l.power * 64.0).round().as_ivec3(), (l.dir * 64.0).round().as_ivec3(), (l.cone * 256.0).round().as_ivec2()).hash(&mut h);
+        keys.push(h.finish());
+    }
+    Ok((all, surf, lamps, keys))
 }
 
 /// Objects that will move or change, so must not be baked in.
@@ -291,22 +308,29 @@ fn bake_probe(s: &Scene, a: &Area, n: usize, samples: u32) -> Vec<u8> {
         .collect()
 }
 
+/// Set in exported games, whose files are final.
+pub static FINISHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     for a in s.volumes.iter().chain(&s.probes) { lo = lo.min(a.center - a.size * 0.5); hi = hi.max(a.center + a.size * 0.5); }
     // Surroundings matter too: they block the sky and bounce light in.
-    let (geo, surf, lamps) = collect(w, lo - 60.0, hi + 60.0)?;
+    let (geo, surf, lamps, mut keys) = collect(w, lo - 60.0, hi + 60.0)?;
+    // The order depends on what was loaded before.
+    keys.sort();
     let e = w.resource::<EnvState>().env.clone();
     let mut h = std::hash::DefaultHasher::new();
-    geo.pos.iter().for_each(|p| (p * 256.0).as_ivec3().hash(&mut h));
-    surf.iter().for_each(|s| (s.albedo * 64.0).as_ivec3().hash(&mut h));
-    surf.iter().for_each(|s| (s.glow * 64.0).as_ivec3().hash(&mut h));
-    for l in &lamps { ((l.pos * 64.0).as_ivec3(), (l.power * 64.0).as_ivec3(), (l.dir * 64.0).as_ivec3(), (l.cone * 256.0).as_ivec2()).hash(&mut h); }
-    format!("{:?}", ((e.sun_dir(), e.sun_color, e.sun_intensity, e.top, e.horizon, e.ground, e.cloud_cover), (&e.sky, &e.sky_code, e.ambient), (s.samples, s.bounces, s.probe_size, &s.volumes, &s.probes))).hash(&mut h);
-    4u32.hash(&mut h); // format version
+    keys.hash(&mut h);
+    format!("{:?}", (((e.sun_dir() * 256.0).round().as_ivec3(), e.sun_color, e.sun_intensity, e.top, e.horizon, e.ground, e.cloud_cover), (&e.sky, &e.sky_code, e.ambient), (s.samples, s.bounces, s.probe_size, &s.volumes, &s.probes))).hash(&mut h);
+    5u32.hash(&mut h); // format version
     let key = h.finish();
     let dir = w.resource::<Game>().dir.join("baked");
-    let file = dir.join(format!("{}-{key:016x}.bin", s.scene));
+    // Exactly `<scene>-<16 hex digits>.bin`, which only this function writes.
+    let ours = |n: &str| n.strip_prefix(&format!("{}-", s.scene)).and_then(|r| r.strip_suffix(".bin")).is_some_and(|h| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit()));
+    let have = || std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| ours(&f.file_name().to_string_lossy())).map(|f| f.path()).collect::<Vec<_>>();
+    let mut file = dir.join(format!("{}-{key:016x}.bin", s.scene));
+    // An exported game cannot have changed since its light was baked.
+    if FINISHED.load(std::sync::atomic::Ordering::Relaxed) && !file.is_file() && let Some(f) = have().into_iter().max_by_key(|f| f.metadata().and_then(|m| m.modified()).ok()) { file = f; }
     let start = std::time::Instant::now();
     let (tris, lights) = (geo.tri_count(), lamps.len());
     let blob = match std::fs::read(&file) {
@@ -322,12 +346,7 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
             for a in &s.volumes { let (d, v) = bake_volume(&sc, a, s.samples, s.bounces); b.extend([d.x, d.y, d.z].iter().flat_map(|x| x.to_le_bytes())); b.extend(v); }
             for a in &s.probes { b.extend(bake_probe(&sc, a, s.probe_size as usize, (s.samples / 4).max(8))); }
             let _ = std::fs::create_dir_all(&dir);
-            for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let n = f.file_name().to_string_lossy().into_owned();
-                // Exactly `<scene>-<16 hex digits>.bin`, which only this function writes.
-                let ours = n.strip_prefix(&format!("{}-", s.scene)).and_then(|r| r.strip_suffix(".bin")).is_some_and(|h| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit()));
-                if ours { let _ = std::fs::remove_file(f.path()); }
-            }
+            for f in have() { let _ = std::fs::remove_file(f); }
             std::fs::write(&file, &b).map_err(|e| format!("could not save the bake: {e}"))?;
             b
         }

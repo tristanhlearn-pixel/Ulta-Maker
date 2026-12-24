@@ -41,11 +41,13 @@ pub struct TexSet {
     pub clamp: bool,
     /// Mean linear albedo, for light baking.
     pub average: Vec3,
+    /// Stands for the definition, whatever size it was drawn at and by which graphics card.
+    pub id: u64,
 }
 
 impl Default for TexSet {
     fn default() -> Self {
-        TexSet { albedo: None, normal: None, orm: None, emissive: None, size: UVec2::ZERO, has_alpha: false, clamp: false, average: Vec3::ONE }
+        TexSet { albedo: None, normal: None, orm: None, emissive: None, size: UVec2::ZERO, has_alpha: false, clamp: false, average: Vec3::ONE, id: 0 }
     }
 }
 
@@ -136,12 +138,13 @@ pub fn bake(world: &mut World, spec: &TexSpec) -> Result<TexSet, String> {
     let albedo = col(0);
     let has_alpha = albedo.par_iter().any(|p| p[3] < 250);
     let average = mean(&albedo);
+    let id = gpu::hash((&src, spec.uniforms.iter().flat_map(|u| u.1.to_array().map(f32::to_bits)).collect::<Vec<_>>(), spec.inputs.iter().map(|(_, i)| (i.size, i.data.iter().step_by(97).map(|p| p.map(f32::to_bits)).collect::<Vec<_>>())).collect::<Vec<_>>()));
     let emissive = col(2);
     let glows = emissive.par_iter().any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0);
     let normal = (!flat).then(|| normals(&height, w, h, spec.relief, spec.clamp));
     let mut images = world.resource_mut::<Assets<Image>>();
     let mut add = |d: Vec<[u8; 4]>, srgb: bool| Some(images.add(image(d, w, h, srgb, spec.clamp)));
-    Ok(TexSet { albedo: add(albedo, true), normal: normal.and_then(|n| add(n, false)), orm: add(col(1), false), emissive: if glows { add(emissive, true) } else { None }, clamp: spec.clamp, size: uvec2(w, h), has_alpha, average })
+    Ok(TexSet { albedo: add(albedo, true), normal: normal.and_then(|n| add(n, false)), orm: add(col(1), false), emissive: if glows { add(emissive, true) } else { None }, clamp: spec.clamp, size: uvec2(w, h), has_alpha, average, id })
 }
 
 /// Average colour in linear light.

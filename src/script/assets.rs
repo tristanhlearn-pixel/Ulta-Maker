@@ -147,6 +147,7 @@ pub fn build_texture(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Te
         if let Some(p) = o.s(k)? {
             any = true;
             let h = file_image(world, &p, srgb, clamp)?;
+            if k == "albedo" { set.average = file_average(world, &p)?; set.id = crate::gpu::hash(set.average.to_array().map(f32::to_bits)); }
             match k { "albedo" => set.albedo = Some(h), "normal" => set.normal = Some(h), "orm" => set.orm = Some(h), _ => set.emissive = Some(h) }
         }
     }
@@ -164,6 +165,13 @@ pub fn build_texture(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Te
     Ok(set)
 }
 
+/// The mean colour of an image file, which is all that bounced light needs of it.
+fn file_average(world: &mut World, id: &str) -> LuaResult<Vec3> {
+    let r = raw_image(world, id)?;
+    let n = (r.data.len() / 4096).max(1);
+    Ok(r.data.iter().step_by(n).fold(Vec3::ZERO, |s, p| s + vec3(p[0], p[1], p[2])) / r.data.len().div_ceil(n).max(1) as f32)
+}
+
 /// Shader compilers print the whole surrounding library; keep the part about the user's code.
 pub fn focus(e: &str) -> String {
     e.lines().filter(|l| !l.trim().is_empty()).take(24).collect::<Vec<_>>().join("\n")
@@ -174,8 +182,8 @@ pub fn texture(world: &mut World, id: &str) -> LuaResult<TexSet> {
         return Ok(t.clone());
     }
     let set = if id.starts_with("files/") {
-        let average = { let r = raw_image(world, id)?; let n = (r.data.len() / 4096).max(1); r.data.iter().step_by(n).fold(Vec3::ZERO, |s, p| s + vec3(p[0], p[1], p[2])) / r.data.len().div_ceil(n) as f32 };
-        TexSet { albedo: Some(file_image(world, id, true, false)?), average, ..default() }
+        let average = file_average(world, id)?;
+        TexSet { albedo: Some(file_image(world, id, true, false)?), average, id: crate::gpu::hash(average.to_array().map(f32::to_bits)), ..default() }
     } else {
         let t = super::load_def(world, "textures", id)?;
         build_texture(world, &format!("textures/{id}"), t)?
