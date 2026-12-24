@@ -22,7 +22,10 @@ type Saved = (String, Vec<String>);
 /// An amount being set by moving the mouse.
 struct Drag {
     tool: Tool,
-    from: Vec2,
+    /// Where the mouse was when it began to count: over the picture, not on the tool's button.
+    from: Option<Vec2>,
+    /// The last place on the shape that was pointed at.
+    at: Option<Vec3>,
     axis: Option<usize>,
     before: Saved,
     chosen: BTreeSet<usize>,
@@ -47,7 +50,7 @@ impl Tool {
         (Tool::Move, "Move", "G", "Move the chosen faces. X, Y or Z keeps to one direction"),
         (Tool::Turn, "Turn", "R", "Turn the chosen faces around their middle"),
         (Tool::Scale, "Scale", "S", "Resize the chosen faces around their middle"),
-        (Tool::Cut, "Cut", "C", "Cut the shape straight through, making new edges"),
+        (Tool::Cut, "Cut", "C", "Cut the shape straight through where you point, making new edges. X, Y or Z chooses the direction"),
     ];
 }
 
@@ -195,16 +198,15 @@ impl Modeler {
             Tool::Cut => format!(":cut({}, {})", { let mut p = [0; 3]; p[axis.unwrap_or(1)] = 1; format!("vec3({}, {}, {})", p[0], p[1], p[2]) }, num(v)),
         }
     }
-    pub fn start(&mut self, tool: Tool, at: Vec2) {
+    pub fn start(&mut self, tool: Tool) {
         if self.drag.is_some() || self.poly.is_none() { return; }
         if self.chosen.is_empty() && !matches!(tool, Tool::Bevel | Tool::Cut) { self.error = Some("Click one or more faces first".into()); return; }
         self.error = None;
         let before = self.state();
-        let middle = self.poly.as_ref().map(|p| { let (lo, hi) = p.pos.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p))); (lo.y + hi.y) * 0.5 }).unwrap_or(0.0);
-        let first = match tool { Tool::Cut => middle, _ => 0.0 };
+        let first = match tool { Tool::Cut => middle(self.poly.as_ref()), _ => 0.0 };
         let l = self.line(tool, first, 0.0, None);
         self.steps.push(l);
-        self.drag = Some(Drag { tool, from: at, axis: None, before, chosen: self.chosen.clone() });
+        self.drag = Some(Drag { tool, from: None, at: None, axis: None, before, chosen: self.chosen.clone() });
         self.stale = true;
     }
     fn finish(&mut self, keep: bool) {
@@ -235,7 +237,7 @@ impl Modeler {
 
 /// Clears the stage for a model: only it and a measuring floor.
 pub fn stage(world: &mut World) {
-    let _ = super::exec(world, "for _, e in world.all() do e.visible = false end world.env({ sky = \"painted\", top = \"#39424e\", horizon = \"#6a737e\", ground = \"#30343a\", clouds = 0, sunElevation = 48, sunAzimuth = 40, sun = 0.9, fog = 0, bloom = 0.05, exposure = 0.1, ambient = 1, vignette = 0, grain = 0, chroma = 0 }) world.spawn({ name = \"__floor\", model = geo.plane(12, 12), material = \"prototype\", pos = vec3(0, -0.002, 0) }) return nil");
+    let _ = super::exec(world, "for _, e in world.all() do e.visible = false end world.env({ sky = \"painted\", top = \"#39424e\", horizon = \"#6a737e\", ground = \"#30343a\", clouds = 0, sunElevation = 48, sunAzimuth = 110, sun = 0.9, fog = 0, bloom = 0.05, exposure = 0.1, ambient = 2.6, vignette = 0, grain = 0, chroma = 0 }) world.spawn({ name = \"__floor\", model = geo.plane(12, 12), material = \"prototype\", pos = vec3(0, -0.002, 0) }) return nil");
     let from = world.query_filtered::<&Transform, With<MainCamera>>().single(world).copied().unwrap_or_default();
     let mut s = world.resource_mut::<Studio>();
     if let Some(m) = &mut s.modeler { m.from = from; }
@@ -247,7 +249,15 @@ fn ray(world: &mut World) -> Option<Ray3d> {
     super::ray(world, p)
 }
 
-fn face_under(p: &Poly, r: Ray3d) -> Option<usize> {
+/// The height of the middle of a shape.
+fn middle(p: Option<&Poly>) -> f32 {
+    let Some(p) = p.filter(|p| !p.pos.is_empty()) else { return 0.0 };
+    let (lo, hi) = p.pos.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    (lo + hi) * 0.5
+}
+
+/// The face under a ray, and where it is met.
+fn hit(p: &Poly, r: Ray3d) -> Option<(usize, Vec3)> {
     let mut best: Option<(f32, usize)> = None;
     for (i, f) in p.faces.iter().enumerate() {
         for k in 1..f.v.len() - 1 {
@@ -264,7 +274,7 @@ fn face_under(p: &Poly, r: Ray3d) -> Option<usize> {
             if u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001 && t > 0.0 && best.is_none_or(|b| t < b.0) { best = Some((t, i)); }
         }
     }
-    best.map(|b| b.1)
+    best.map(|b| (b.1, r.origin + r.direction * b.0))
 }
 
 /// Rebuilds, follows the mouse, and answers clicks and keys.
@@ -282,14 +292,19 @@ pub fn run(world: &mut World) {
     let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     let looking = mouse.pressed(MouseButton::Right);
     let m = s.modeler.as_mut().unwrap();
-    m.hover = if over && m.drag.is_none() { r.zip(m.poly.as_ref()).and_then(|(r, p)| face_under(p, r)) } else { None };
+    m.hover = if over && m.drag.is_none() { r.zip(m.poly.as_ref()).and_then(|(r, p)| hit(p, r)).map(|h| h.0) } else { None };
     if let Some(d) = &mut m.drag {
         for (k, a) in [(KeyCode::KeyX, 0), (KeyCode::KeyY, 1), (KeyCode::KeyZ, 2)] { if keys.just_pressed(k) { d.axis = if d.axis == Some(a) { None } else { Some(a) }; } }
-        let go = (cursor - d.from) * reach * 0.0016;
+        if over && d.from.is_none() { d.from = Some(cursor); }
+        if over && let Some(p) = r.zip(m.poly.as_ref()).and_then(|(r, p)| hit(p, r)) { d.at = Some(p.1); }
+        let go = (cursor - d.from.unwrap_or(cursor)) * reach * 0.0016;
         // To the right and up is more.
         let mut v = go.x - go.y;
         if ctrl { v = (v * 20.0).round() / 20.0; }
         let (tool, axis) = (d.tool, d.axis);
+        // A cut goes where one points.
+        let place = d.at.map(|p| p[axis.unwrap_or(1)]);
+        if tool == Tool::Cut { v = match place { Some(p) if ctrl => (p * 20.0).round() / 20.0, Some(p) => p, None => middle(m.poly.as_ref()) }; }
         // The step is written against the shape before it, so the faces must be those of before too.
         let now = std::mem::replace(&mut m.chosen, m.drag.as_ref().unwrap().chosen.clone());
         let last = m.steps.pop().unwrap_or_default();
@@ -319,7 +334,7 @@ pub fn run(world: &mut World) {
         if !ctrl {
             for (t, _, k, _) in Tool::ALL {
                 let code = match k { "E" => KeyCode::KeyE, "I" => KeyCode::KeyI, "B" => KeyCode::KeyB, "G" => KeyCode::KeyG, "R" => KeyCode::KeyR, "S" => KeyCode::KeyS, _ => KeyCode::KeyC };
-                if keys.just_pressed(code) { m.start(t, cursor); }
+                if keys.just_pressed(code) { m.start(t); }
             }
             if (keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::KeyX)) && !m.chosen.is_empty() { m.once(":delete()"); m.chosen.clear(); }
             if keys.just_pressed(KeyCode::KeyA) { let n = m.poly.as_ref().map_or(0, |p| p.faces.len()); m.chosen = if m.chosen.len() == n { BTreeSet::new() } else { (0..n).collect() }; }
@@ -447,13 +462,12 @@ pub fn left(s: &mut Studio, ui: &mut egui::Ui) {
 pub fn right(s: &mut Studio, ui: &mut egui::Ui) {
     let mats: Vec<String> = s.assets.items.iter().filter(|i| i.kind == "materials").map(|i| i.name.clone()).collect();
     let Some(m) = &mut s.modeler else { return };
-    let at = ui.ctx().pointer_latest_pos().map_or(Vec2::ZERO, |p| vec2(p.x, p.y));
     ui.add_space(4.0);
     theme::title(ui, "Tools");
     ui.label(RichText::new("Click faces (Shift adds more), choose a tool, move the mouse, click to finish.").color(theme::DIM).small());
     let w = (ui.available_width() - 8.0) / 2.0;
     egui::Grid::new("tools").spacing(size(6.0, 6.0)).show(ui, |ui| for (i, (t, name, key, about)) in Tool::ALL.into_iter().enumerate() {
-        if ui.add_enabled(m.drag.is_none(), egui::Button::new(name).right_text(RichText::new(key).color(theme::DIM).small()).min_size(size(w, 28.0))).on_hover_text(about).clicked() { m.start(t, at); }
+        if ui.add_enabled(m.drag.is_none(), egui::Button::new(name).right_text(RichText::new(key).color(theme::DIM).small()).min_size(size(w, 28.0))).on_hover_text(about).clicked() { m.start(t); }
         if i % 2 == 1 { ui.end_row(); }
     });
     ui.add_space(4.0);
@@ -492,7 +506,7 @@ pub fn hint(s: &Studio) -> String {
         Some(d) => {
             let l = m.steps.last().cloned().unwrap_or_default();
             let call = l.rfind(':').map_or("", |i| &l[i + 1..]);
-            format!("{call}     move the mouse, click to finish, Esc to cancel{}{}", if matches!(d.tool, Tool::Extrude | Tool::Inset | Tool::Bevel) { "" } else { ", X Y Z for one direction" }, ", Ctrl for steps")
+            format!("{call}     {}, click to finish, Esc to cancel{}{}", if d.tool == Tool::Cut { "point at the shape" } else { "move the mouse" }, if matches!(d.tool, Tool::Extrude | Tool::Inset | Tool::Bevel) { "" } else { ", X Y Z for one direction" }, ", Ctrl for steps")
         }
         None => "Click faces     Shift adds     E extrude   I inset   B round edges   G move   R turn   S scale   C cut   X delete   A all     Right mouse looks around".into(),
     }

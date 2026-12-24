@@ -791,7 +791,7 @@ fn keys(world: &mut World) {
     let k = world.resource::<RealInput>().keys.clone();
     let look = world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Right);
     // A quick chord can begin and end within one slow frame.
-    let held = |l: &[KeyCode]| l.iter().any(|c| k.pressed(*c) || k.just_pressed(*c));
+    let held = |l: &[KeyCode]| l.iter().any(|c| k.pressed(*c) || k.just_pressed(*c) || k.just_released(*c));
     let ctrl = held(&[KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     let shift = held(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let hit = |c| k.just_pressed(c);
@@ -819,7 +819,7 @@ fn keys(world: &mut World) {
 
 fn model_keys(world: &mut World) {
     let k = world.resource::<RealInput>().keys.clone();
-    let held = |l: &[KeyCode]| l.iter().any(|c| k.pressed(*c) || k.just_pressed(*c));
+    let held = |l: &[KeyCode]| l.iter().any(|c| k.pressed(*c) || k.just_pressed(*c) || k.just_released(*c));
     let ctrl = held(&[KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     let shift = held(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let mut s = world.resource_mut::<Studio>();
