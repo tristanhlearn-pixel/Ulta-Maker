@@ -10,6 +10,7 @@ description = "Agent-native 3D game engine: build models, textures, shaders, ani
 license = "MIT OR Apache-2.0"
 publish = false
 default-run = "ultra"
+build = "build.rs"
 
 [[bin]]
 name = "ultra"
@@ -40,6 +41,11 @@ gltf = { version = "1.4", features = ["names", "extras", "utils", "KHR_materials
 kira = "0.12"
 mint = "0.5"
 ab_glyph = "0.2"
+flate2 = "1"
+editpe = "0.2"
+
+[build-dependencies]
+flate2 = "1"
 
 [dev-dependencies]
 tempfile = "3"
@@ -56,4 +62,4 @@ opt-level = 3
 opt-level = 3
 lto = "thin"
 codegen-units = 4
-strip = "debuginfo"
+strip = true

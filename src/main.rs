@@ -3,9 +3,11 @@ mod agent;
 mod anim;
 mod app;
 mod audio;
-mod editor;
 mod env;
 mod export;
+mod home;
+mod pack;
+mod zip;
 mod fx;
 mod gi;
 mod gltf_in;
@@ -16,6 +18,7 @@ mod mat;
 mod nav;
 mod post;
 mod script;
+mod studio;
 mod terrain;
 mod tex;
 mod ui;
@@ -25,9 +28,11 @@ use std::path::PathBuf;
 
 const HELP: &str = "Ultra Maker
 
+  ultra                           open the application
   ultra play <game> [scene]       run a game in a window
   ultra edit <game> [scene]       open it in the editor
-  ultra export <game> [folder]    make a standalone copy to share
+  ultra export <game> [windows] [mac] [linux] [all] [folder]
+                                  make a program to give to people
   ultra mcp                       MCP server for Claude Code, Codex and other agents (stdio)
 
 The same operations agents use, from a shell (images are saved to .ultra/shots):
@@ -43,31 +48,38 @@ The same operations agents use, from a shell (images are saved to .ultra/shots):
 ";
 
 fn main() {
-    if std::env::args().len() == 1 && let Some((root, game)) = export::bundled() {
-        return app::run_window(&root, Some(game), None, false);
+    // An exported game is this same program with a game attached.
+    match home::bundled() {
+        Ok(Some(b)) => return app::run_bundle(b),
+        Ok(None) => {}
+        Err(e) => { eprintln!("{e}"); std::process::exit(1) }
     }
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    // macOS passes this to applications started from the Finder.
+    a.retain(|x| !x.starts_with("-psn_"));
     let mut root = None;
     if let Some(i) = a.iter().position(|x| x == "--root") {
         a.remove(i);
         if i < a.len() { root = Some(PathBuf::from(a.remove(i))); }
     }
-    let root = root.unwrap_or_else(find_root);
-    let root = root.canonicalize().unwrap_or(root);
+    let root = root.unwrap_or_else(home::find_root);
+    let root = std::path::absolute(&root).unwrap_or(root);
+    if let Err(e) = home::prepare(&root) { eprintln!("{e}"); }
     let arg = |i: usize| a.get(i).cloned();
     let parse = |s: Option<String>| -> Value {
         match s { None => json!({}), Some(s) => serde_json::from_str(&s).unwrap_or_else(|e| { eprintln!("not valid JSON: {e}"); std::process::exit(2) }) }
     };
     let with_game = |mut v: Value| { if let Some(g) = arg(1) { v["game"] = json!(g); } v };
     let (op, v) = match arg(0).as_deref() {
+        None => { hide_console(); return app::run_studio(&root, None, None) }
         Some("engine") => return agent::serve(&root),
         Some("mcp") => return agent::mcp::serve(&root),
-        Some("play") => return app::run_window(&root, arg(1), arg(2), false),
+        Some("play") => return app::run_window(&root, arg(1), arg(2)),
         Some("export") => {
-            match export::run(&root, &arg(1).unwrap_or_default(), arg(2)) { Ok(t) => println!("{t}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
+            match export::command(&root, &a[1..]) { Ok(t) => print!("{t}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
             return;
         }
-        Some("edit") => return app::run_window(&root, arg(1), arg(2), true),
+        Some("edit") => return app::run_studio(&root, arg(1), arg(2)),
         Some("exec") => ("exec", with_game(json!({"code": arg(2).unwrap_or_default()}))),
         Some("look") => ("look", with_game(parse(arg(2)))),
         Some("test") => ("play", with_game(match parse(arg(2)) { Value::Array(s) => json!({"steps": s}), v => v })),
@@ -90,7 +102,18 @@ fn main() {
     std::process::exit(r.error as i32);
 }
 
-fn find_root() -> PathBuf {
-    let here = std::env::current_dir().unwrap_or_default();
-    here.ancestors().find(|d| d.join("games").is_dir()).map(Into::into).unwrap_or(here)
+/// Windows opens a console for programs like this one. When it was opened only for us, by a double
+/// click, it is in the way.
+fn hide_console() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetConsoleProcessList(list: *mut u32, len: u32) -> u32;
+            fn FreeConsole() -> i32;
+        }
+        let mut l = [0u32; 2];
+        // SAFETY: the list is as long as stated, and nothing here keeps a console handle.
+        unsafe { if GetConsoleProcessList(l.as_mut_ptr(), 2) == 1 { FreeConsole(); } }
+    }
 }

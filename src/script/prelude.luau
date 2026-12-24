@@ -237,6 +237,25 @@ end
 local spawnKeys = set("name", "tags", "model", "params", "material", "pos", "rot", "scale", "parent", "body", "light", "script", "scripts", "children", "play", "shadows", "cull", "visible", "data", "fx", "sound", "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim", "prefab", "movable")
 
 -- world.spawn("tree", {pos=...}) uses a prefab or model by that name; world.spawn({...}) describes one inline.
+-- Hand edits from the editor live beside a scene in scenes/<name>.edits.luau:
+-- { change = { ["crate#3"] = { pos = vec3(1, 0, 2) }, ["lamp#1"] = false }, add = { { prefab = "crate", pos = ... } }, env = { exposure = 0.5 } }
+-- "crate#3" is the third top-level entity called crate that the scene spawns; false removes it.
+local edits, order, building = nil, {}, false
+local plainEdit = set("pos", "rot", "scale", "material", "params", "light", "tags", "data", "shadows", "visible", "model", "body", "cull", "name")
+local function edited(def)
+	if not building or def.parent then return def, nil end
+	local n = def.name or "unnamed"
+	order[n] = (order[n] or 0) + 1
+	local key = `{n}#{order[n]}`
+	local c = edits and edits.change and edits.change[key]
+	if type(c) == "table" then
+		def = table.clone(def)
+		for k, v in c do if plainEdit[k] then
+			if (k == "params" or k == "light" or k == "data") and type(v) == "table" and type(def[k]) == "table" then def[k] = table.clone(def[k]) for a, b in v do def[k][a] = b end else def[k] = v end
+		end end
+	end
+	return def, key
+end
 function world.spawn(what, opts)
 	if type(what) == "table" then opts, what = what, nil end
 	opts = opts or {}
@@ -258,8 +277,12 @@ function world.spawn(what, opts)
 		def.name = opts.name or def.name or what
 	end
 	check(if what then `spawn "{what}"` else "spawn", def, spawnKeys)
+	local key
+	def, key = edited(def)
 	local parent = def.parent
 	local e = wrap(E.spawn(def.name, parent and parent.id, def.pos or zero, def.rot or zero, def.scale or vec3(1, 1, 1)), def.name)
+	rawset(e, "_key", key)
+	rawset(e, "_from", { what = what, def = def })
 	if parent then
 		rawset(e, "_parent", parent)
 		if not rawget(parent, "_children") then rawset(parent, "_children", {}) end
@@ -288,6 +311,8 @@ function world.spawn(what, opts)
 		for k, v in def.scripts or {} do
 			if type(k) == "number" then world._addScript(e, v) else world._addScript(e, k, v) end
 		end
+		local c = key and edits and edits.change and edits.change[key]
+		for k, v in type(c) == "table" and c.set or {} do e:set(k, v) end
 	end)
 	if not ok then e:destroy() error(err, 0) end
 	return e
@@ -790,13 +815,26 @@ function world.load(name)
 	world.clear()
 	world._scene = name
 	local s = E.load("scenes", name)
-	world.env({})
-	if type(s) == "function" then s(world) E.terrainSettle() return end
-	check(`scenes/{name}`, s, set("env", "build", "entities", "title", "terrain"))
-	if s.env then world.env(s.env) end
-	if s.terrain then world.terrain(s.terrain) end
-	for _, e in s.entities or {} do local c = table.clone(e) local n = c.prefab c.prefab = nil if n then world.spawn(n, c) else world.spawn(c) end end
-	if s.build then s.build(world) end
+	edits = if E.exists("scenes", name .. ".edits") then E.load("scenes", name .. ".edits") else nil
+	table.clear(order)
+	building = true
+	local ok, err = pcall(function()
+		world.env({})
+		if type(s) == "function" then s(world) else
+			check(`scenes/{name}`, s, set("env", "build", "entities", "title", "terrain"))
+			if s.env then world.env(s.env) end
+			if s.terrain then world.terrain(s.terrain) end
+			for _, e in s.entities or {} do local c = table.clone(e) local n = c.prefab c.prefab = nil if n then world.spawn(n, c) else world.spawn(c) end end
+			if s.build then s.build(world) end
+		end
+		if edits then
+			if edits.env then world.env(edits.env) end
+			for key, c in edits.change or {} do if c == false then for _, e in table.clone(byId) do if rawget(e, "_key") == key then e:destroy() end end end end
+			for i, a in edits.add or {} do local c = table.clone(a) local n = c.prefab c.prefab = nil local e = if n then world.spawn(n, c) else world.spawn(c) rawset(e, "_key", `+{i}`) end
+		end
+	end)
+	building = false
+	if not ok then error(err, 0) end
 	E.terrainSettle()
 end
 
@@ -880,6 +918,29 @@ local function anim(id, name)
 	if e then e:send("onAnim", name) end
 end
 
+-- What the editor shows about an entity.
+function world._describe(id)
+	local e = byId[id]
+	if not e then return nil end
+	local from = rawget(e, "_from") or { def = {} }
+	local def = from.def
+	local out = { name = e.name or "", key = rawget(e, "_key") or "", prefab = from.what or "", tags = {}, scripts = {}, params = {}, data = {}, light = nil, model = if type(def.model) == "string" then def.model else "", material = if type(def.material) == "string" then def.material else "" }
+	for t in e.tags do table.insert(out.tags, t) end
+	table.sort(out.tags)
+	local function plain(v) return type(v) == "number" or type(v) == "string" or type(v) == "boolean" or type(v) == "vector" end
+	local function fields(t) local r = {} for k, v in t do if type(k) == "string" and string.sub(k, 1, 1) ~= "_" and plain(v) then table.insert(r, { k, type(v), if type(v) == "vector" then { v.x, v.y, v.z } else v }) end end table.sort(r, function(a, b) return a[1] < b[1] end) return r end
+	for i, s in rawget(e, "_scripts") or {} do table.insert(out.scripts, { name = s._name, index = i, values = fields(s) }) end
+	if out.model ~= "" and E.exists("models", out.model) then
+		local all = {}
+		local m = E.load("models", out.model)
+		for k, v in m.params or {} do all[k] = v end
+		for k, v in def.params or {} do all[k] = v end
+		out.params = fields(all)
+	end
+	if type(def.light) == "table" then out.light = fields(def.light) end
+	return out
+end
+function world._setScript(id, index, k, v) local e = byId[id] local s = e and (rawget(e, "_scripts") or {})[index] if s then s[k] = v end end
 world.dt, world.time, world.frame = 0, 0, 0
 _G.world = world
 _G.input = input

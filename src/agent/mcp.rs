@@ -20,7 +20,7 @@ impl Client {
 
     pub fn call(&mut self, op: &str, mut args: Value) -> Value {
         if args.as_object_mut().and_then(|a| a.remove("live")) == Some(json!(true)) {
-            return crate::editor::ask(&self.root, op, &args).unwrap_or_else(|e| json!({"text": format!("ERROR {e}"), "error": true, "images": []}));
+            return crate::studio::ask(&self.root, op, &args).unwrap_or_else(|e| json!({"text": format!("ERROR {e}"), "error": true, "images": []}));
         }
         for _ in 0..2 {
             let fresh = self.proc_.is_none();

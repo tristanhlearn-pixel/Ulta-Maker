@@ -57,17 +57,49 @@ pub fn show_colliders(w: &mut World, on: bool) {
 #[derive(Component)]
 struct Loading;
 
+/// Where `world.save` keeps its files.
+#[derive(Resource, Clone)]
+pub struct Saves(pub std::path::PathBuf);
+
+/// Runs an exported game. It has no console, so problems go to a log beside its saves.
+pub fn run_bundle(b: crate::home::Bundle) {
+    let _ = std::fs::create_dir_all(&b.saves);
+    let log = b.saves.join("log.txt");
+    let _ = std::fs::write(&log, "");
+    let hook = log.clone();
+    let old = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| { note(&hook, &i.to_string()); old(i); }));
+    start(&b.root, b.game, None, Some((b.saves, log)));
+}
+
+fn note(f: &Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::File::options().append(true).create(true).open(f) { let _ = writeln!(f, "{line}"); }
+}
+
 /// Plays a game in a window.
-pub fn run_window(root: &Path, game: Option<String>, scene: Option<String>, edit: bool) {
+pub fn run_window(root: &Path, game: Option<String>, scene: Option<String>) {
     let games = crate::agent::games(root);
     let Some(game) = game.or_else(|| (games.len() == 1).then(|| games[0].clone())) else {
         eprintln!("which game? {}", games.join(", "));
         std::process::exit(2);
     };
-    let mut app = build(Mode::Window, root, &game);
-    if edit {
-        crate::editor::install(&mut app, root, &game, scene.clone());
+    start(root, game, scene, None);
+}
+
+/// Opens the application: the start page, or one game in the editor.
+pub fn run_studio(root: &Path, game: Option<String>, scene: Option<String>) {
+    if let Some(g) = &game && !root.join("games").join(g).join("game.luau").is_file() {
+        eprintln!("which game? {}", crate::agent::games(root).join(", "));
+        std::process::exit(2);
     }
+    let mut app = build(Mode::Window, root, "Ultra Maker");
+    crate::studio::install(&mut app, root, game, scene);
+    app.run();
+}
+
+fn start(root: &Path, game: String, scene: Option<String>, bundle: Option<(std::path::PathBuf, std::path::PathBuf)>) {
+    let mut app = build(Mode::Window, root, &game);
     // Building a level can take a while the first time, so the window says so before it starts.
     let title = game.to_uppercase();
     app.add_systems(Startup, move |mut c: Commands| {
@@ -89,9 +121,10 @@ pub fn run_window(root: &Path, game: Option<String>, scene: Option<String>, edit
             old.into_iter().for_each(|e| { w.despawn(e); });
         }
     });
+    let log = bundle.map(|(saves, log)| { app.insert_resource(Saves(saves)); log });
     app.add_systems(Last, move || {
-        // The editor shows these itself.
-        for l in if edit { vec![] } else { logs::drain() } {
+        for l in logs::drain() {
+            if let Some(f) = &log { note(f, &format!("{} {}", l.level, l.text)); }
             eprintln!("{} {}", l.level, l.text);
         }
     });

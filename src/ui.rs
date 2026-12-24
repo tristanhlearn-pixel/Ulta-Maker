@@ -18,15 +18,30 @@ struct Button_(String, String);
 #[derive(Component)]
 struct Hover(Color, Color);
 
+/// Finds what the pointer is on, and presses it.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Clicks;
+
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Ui>().add_systems(PreUpdate, clicks.after(bevy::ui::UiSystems::Focus));
+    app.init_resource::<Ui>().add_systems(PreUpdate, clicks.in_set(Clicks).after(bevy::ui::UiSystems::Focus).after(bevy::input::InputSystems));
 }
 
-fn clicks(q: Query<(&Interaction, &Button_), Changed<Interaction>>, mut h: Query<(&Interaction, &Hover, &mut BackgroundColor), Changed<Interaction>>, mut ui: ResMut<Ui>) {
-    for (i, b) in &q {
-        if *i == Interaction::Pressed { ui.clicks.push((b.0.clone(), b.1.clone())); }
+/// Tests the buttons directly rather than through Bevy's `Interaction`, which needs a window: this way
+/// playtests and the editor's own view of a game can press them too.
+#[allow(clippy::type_complexity)]
+fn clicks(win: Query<(&Window, &bevy::window::CursorOptions), With<bevy::window::PrimaryWindow>>, fake: Option<Res<crate::script::world_api::FakeMouse>>, cam: Query<&Camera, With<crate::env::MainCamera>>, down: Res<ButtonInput<MouseButton>>, mut q: Query<(&ComputedNode, &bevy::ui::ComputedStackIndex, &UiGlobalTransform, &InheritedVisibility, &Button_, &Hover, &mut BackgroundColor)>, mut ui: ResMut<Ui>) {
+    let real = win.iter().next().filter(|(_, c)| c.visible && c.grab_mode != bevy::window::CursorGrabMode::Locked).and_then(|(w, _)| w.cursor_position());
+    let scale = cam.iter().next().and_then(|c| c.target_scaling_factor()).unwrap_or(1.0);
+    let at = fake.and_then(|f| f.cursor).or(real).map(|p| p * scale);
+    let hit = |n: &ComputedNode, t: &UiGlobalTransform, v: &InheritedVisibility| v.get() && at.is_some_and(|p| n.contains_point(*t, p));
+    // Of several under the pointer, the one drawn last.
+    let top = q.iter().filter(|(n, _, t, v, ..)| hit(n, t, v)).map(|(_, z, ..)| z.0).max();
+    for (n, z, t, v, b, h, mut c) in &mut q {
+        let on = hit(n, t, v) && Some(z.0) == top;
+        if on && down.just_pressed(MouseButton::Left) { ui.clicks.push((b.0.clone(), b.1.clone())); }
+        let want = if on { h.1 } else { h.0 };
+        if c.0 != want { c.0 = want; }
     }
-    for (i, h, mut c) in &mut h { c.0 = if *i == Interaction::None { h.0 } else { h.1 }; }
 }
 
 /// `12`, `"50%"`, `"auto"`, `"10vw"`.
@@ -94,7 +109,7 @@ fn build(w: &mut World, screen: &str, t: LuaTable, parent: Option<Entity>) -> Lu
     let click = o.flag("button", false)?;
     if click {
         let Some(i) = &id else { return err(format!("{what}: a button needs an `id`; clicks arrive as world.on(\"ui\", function(screen, id) end)")) };
-        x.insert((Interaction::default(), FocusPolicy::Block, Button_(screen.into(), i.clone()), Hover(bg, o.get::<Col>("hover")?.map_or(bg.lighter(0.1), |c| color(c.0)))));
+        x.insert((FocusPolicy::Block, Button_(screen.into(), i.clone()), Hover(bg, o.get::<Col>("hover")?.map_or(bg.lighter(0.1), |c| color(c.0)))));
     } else {
         x.insert(FocusPolicy::Pass);
     }

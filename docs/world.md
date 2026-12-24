@@ -5,6 +5,15 @@ Everything in a scene is an entity. `world` creates and finds them; an entity ob
 ## Scenes
 A scene returns a function `(world)` or a table: `env` (see environment), `terrain` (name), `entities` (list of spawn tables, each may have `prefab`), `build = function(world)`. `world.load("name")` switches scene; `world.scene()` is the current name.
 
+Changes made by hand in the editor are saved beside the scene in `scenes/<name>.edits.luau` and applied while it spawns. You can edit that file too, or fold its values into the scene and delete it:
+```lua
+return {
+	change = { ["crate#3"] = { pos = vec3(1, 0, 2) }, ["lamp#1"] = false },  -- the third top-level crate; false removes
+	add = { { prefab = "crate", name = "crate", pos = vec3(4, 0, 0) } },
+	env = { exposure = 0.5 },
+}
+```
+
 ## Spawning
 `world.spawn("name", {...})` uses `prefabs/name`, else `models/name`. `world.spawn({...})` describes one inline. It returns the entity.
 

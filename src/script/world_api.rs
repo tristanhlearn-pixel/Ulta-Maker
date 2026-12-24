@@ -1059,7 +1059,8 @@ fn save_path(w: &World, name: &str) -> LuaResult<std::path::PathBuf> {
         return err("save names use letters, digits, - and _");
     }
     let g = w.resource::<super::Game>();
-    Ok(w.resource::<crate::app::Root>().0.join(".ultra/saves").join(&g.name).join(format!("{name}.json")))
+    let dir = w.get_resource::<crate::app::Saves>().map_or_else(|| w.resource::<crate::app::Root>().0.join(".ultra/saves").join(&g.name), |s| s.0.clone());
+    Ok(dir.join(format!("{name}.json")))
 }
 
 fn clip_for(w: &mut World, sk: &Arc<crate::anim::Skeleton>, name: &str) -> LuaResult<Arc<Clip>> {

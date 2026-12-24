@@ -101,6 +101,9 @@ struct Look {
     distance: Option<f32>,
     /// Length of an effect strip.
     seconds: Option<f32>,
+    /// One small picture, for the asset browser.
+    #[serde(default)]
+    thumb: bool,
 }
 
 #[derive(Deserialize)]
@@ -401,17 +404,8 @@ impl Session {
             }
             "new" => {
                 let g = a.game.ok_or("`game` is the new game's folder name")?;
-                if g.is_empty() || !g.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("game names use letters, digits, - and _".into()); }
-                let to = self.root.join("games").join(&g);
-                if to.exists() { return Err(format!("games/{g} already exists")); }
                 let t = a.template.unwrap_or("empty".into());
-                let from = self.root.join("templates").join(&t);
-                if !from.is_dir() || t.contains(['/', '\\', '.']) {
-                    let mut have: Vec<String> = std::fs::read_dir(self.root.join("templates")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
-                    have.sort();
-                    return Err(format!("no template \"{t}\". Templates: {}", have.join(", ")));
-                }
-                copy(&from, &to).map_err(|e| e.to_string())?;
+                let to = new_game(&self.root, &g, &t, None)?;
                 r.line(format!("created games/{g} from template {t}:"));
                 let mut files = Vec::new();
                 tree(&to, &to, &mut files);
@@ -497,7 +491,7 @@ pub fn newest_file(root: &Path, game: &str) -> Option<std::time::SystemTime> {
 }
 
 pub fn scenes(root: &Path, game: &str) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(root.join("games").join(game).join("scenes")).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".luau")?.to_string())).collect();
+    let mut v: Vec<String> = std::fs::read_dir(root.join("games").join(game).join("scenes")).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".luau").filter(|n| !n.ends_with(".edits"))?.to_string())).collect();
     v.sort();
     v
 }
@@ -510,6 +504,24 @@ pub fn scene_summary(w: &mut World) -> String {
 
 pub fn jpeg64(i: &image::DynamicImage) -> String {
     base64::engine::general_purpose::STANDARD.encode(sheet::encode(i.to_rgba8()))
+}
+
+/// Copies a template to a new game folder and gives it its title.
+pub fn new_game(root: &Path, g: &str, t: &str, title: Option<&str>) -> Result<std::path::PathBuf, String> {
+    if g.is_empty() || !g.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("game names use letters, digits, - and _".into()); }
+    let to = root.join("games").join(g);
+    if to.exists() { return Err(format!("games/{g} already exists")); }
+    let from = root.join("templates").join(t);
+    if !from.is_dir() || t.contains(['/', '\\', '.']) {
+        let mut have: Vec<String> = std::fs::read_dir(root.join("templates")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+        have.sort();
+        return Err(format!("no template \"{t}\". Templates: {}", have.join(", ")));
+    }
+    copy(&from, &to).map_err(|e| e.to_string())?;
+    let title = title.map_or_else(|| g.replace(['-', '_'], " "), Into::into);
+    let f = to.join("game.luau");
+    if let Ok(s) = std::fs::read_to_string(&f) { let _ = std::fs::write(&f, s.replacen("\"New game\"", &format!("{title:?}"), 1)); }
+    Ok(to)
 }
 
 pub fn games(root: &Path) -> Vec<String> {
@@ -698,7 +710,7 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                     let b = entity_bounds(w, "__studio")?;
                     run(w, format!("world.spawn({{name='__floor', model=geo.plane(400, 400), material='#77787a rough=0.9', pos=vec3(0, {}, 0)}}) and nil", b.0.y - 0.002))?;
                     r.line(run(w, if kind == "prefabs" { format!("'size ' .. tostring({})", vec3s(b.1 - b.0)) } else { format!("world.modelInfo({model:?}, {par})") })?);
-                    let v = a.views.clone().unwrap_or_else(|| ["three-quarter", "front", "right", "three-quarter-back"].iter().map(|s| View::Name(s.to_string())).collect());
+                    let v = if a.thumb { vec![View::Name("three-quarter".into())] } else { a.views.clone().unwrap_or_else(|| ["three-quarter", "front", "right", "three-quarter-back"].iter().map(|s| View::Name(s.to_string())).collect()) };
                     let m = Mode::set(e, a.mode.as_deref())?;
                     let s = render_views(e, &v, Some(b), size, a.high, a.distance);
                     m.restore(e);
@@ -723,7 +735,8 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                     out.extend(s);
                 }
                 script::exec(e.world(), "__fx:destroy() __fx = nil", Duration::from_secs(5))?;
-                out
+                // The moment with the most going on says most about an effect.
+                if a.thumb { out.into_iter().max_by_key(|(_, i)| busy(i)).into_iter().collect() } else { out }
             }
             "sounds" => {
                 let c = script::enter(w, || script::with(|w| crate::audio::clip(w, name))).map_err(|e| script::opts::plain(&e))?;
@@ -742,11 +755,11 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
                 r.line("albedo | normal (blue-ish) with height in alpha | red=occlusion green=roughness blue=metal");
                 let old = e.world().resource::<EnvState>().env.clone();
                 { let mut s = e.world().resource_mut::<EnvState>(); s.env = env::Env { sky: env::SkyKind::Color(Vec3::splat(0.05)), tonemap: bevy::core_pipeline::tonemapping::Tonemapping::None, bloom: 0.0, ..old }; s.dirty = true; }
-                render_views(e, &[View::At { pos: [0.0, 0.0, -2.05], look: [0.0, 0.0, 0.0] }], None, a.size.map_or(uvec2(1500, 520), UVec2::from), a.high, None)?
+                render_views(e, &[View::At { pos: [0.0, 0.0, -1.34], look: [0.0, 0.0, 0.0] }], None, a.size.map_or(uvec2(1500, 520), UVec2::from), a.high, None)?
             }
             k => return Err(format!("cannot preview \"{k}\"; use models, materials, textures, prefabs, anims, fx, sounds or files. Spawn anything else with exec and look at the scene")),
         };
-        r.sheet(shots);
+        if a.thumb { r.sheet(shots.into_iter().map(|(_, i)| (String::new(), i)).collect()) } else { r.sheet(shots) }
         Ok(())
     };
     let out = res();
@@ -759,6 +772,14 @@ fn look_asset(e: &mut Engine, id: &str, a: &Look, r: &mut Reply) -> Out {
     s.env = saved;
     s.dirty = true;
     out
+}
+
+/// How much a picture differs from its own average.
+fn busy(i: &RgbaImage) -> u64 {
+    let n = (i.width() * i.height()).max(1) as u64;
+    let l = |p: &image::Rgba<u8>| p.0[..3].iter().map(|x| *x as u64).sum::<u64>();
+    let mean = i.pixels().map(l).sum::<u64>() / n;
+    i.pixels().map(|p| l(p).abs_diff(mean)).sum::<u64>()
 }
 
 fn vec3s(v: Vec3) -> String {

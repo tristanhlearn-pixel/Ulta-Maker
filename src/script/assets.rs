@@ -442,6 +442,8 @@ impl Shape {
 
     fn load(path: &std::path::Path) -> Option<Shape> {
         let b = std::fs::read(path).ok()?;
+        // Marks it as in use, for trimming and for exports.
+        let _ = std::fs::File::options().write(true).open(path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         let mut r = ugeo::store::Reader(&b);
         if r.num()? != Self::VERSION { return None; }
         let nodes = (0..r.count(8)?).map(|_| {
@@ -566,7 +568,7 @@ fn cache_file(world: &World, id: &str, params: &str) -> Option<std::path::PathBu
 
 /// Keeps the cache under two gigabytes by dropping what was used longest ago.
 pub fn trim_cache(root: &std::path::Path) {
-    let mut f: Vec<_> = std::fs::read_dir(root.join(".ultra/cache")).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "mesh")).filter_map(|e| { let m = e.metadata().ok()?; Some((m.accessed().or(m.modified()).ok()?, m.len(), e.path())) }).collect();
+    let mut f: Vec<_> = std::fs::read_dir(root.join(".ultra/cache")).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "mesh")).filter_map(|e| { let m = e.metadata().ok()?; Some((m.modified().ok()?, m.len(), e.path())) }).collect();
     let mut total: u64 = f.iter().map(|x| x.1).sum();
     f.sort();
     for (_, n, p) in f {
