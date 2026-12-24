@@ -1,0 +1,162 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+	Creator: "Ultra Maker test"
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",1
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",2
+		P: "FrontAxisSign", "int", "Integer", "",1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "UnitScaleFactor", "double", "Number", "",1
+	}
+}
+Objects:  {
+	Geometry: 100, "Geometry::post", "Mesh" {
+		Vertices: *48 {
+			a: -20,0,-20,20,0,-20,20,0,20,-20,0,20,-20,66.6667,-20,20,66.6667,-20,20,66.6667,20,-20,66.6667,20,-20,133.3333,-20,20,133.3333,-20,20,133.3333,20,-20,133.3333,20,-20,200,-20,20,200,-20,20,200,20,-20,200,20
+		}
+		PolygonVertexIndex: *56 {
+			a: 4,5,1,-1,5,6,2,-2,6,7,3,-3,7,4,0,-4,8,9,5,-5,9,10,6,-6,10,11,7,-7,11,8,4,-8,12,13,9,-9,13,14,10,-10,14,15,11,-11,15,12,8,-12,0,1,2,-4,15,14,13,-13
+		}
+		GeometryVersion: 124
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "AllSame"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *1 {
+			a: 0
+		}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+	}
+	Material: 200, "Material::orange", "" {
+		Version: 102
+		ShadingModel: "phong"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",0.9,0.35,0.05
+		}
+	}
+	Model: 300, "Model::post", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+		}
+	}
+	Model: 301, "Model::rig:base", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+		}
+	}
+	Model: 302, "Model::rig:top", "LimbNode" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,100,0
+		}
+	}
+	NodeAttribute: 311, "NodeAttribute::", "LimbNode" {
+		TypeFlags: "Skeleton"
+	}
+	NodeAttribute: 312, "NodeAttribute::", "LimbNode" {
+		TypeFlags: "Skeleton"
+	}
+	Deformer: 400, "Deformer::", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50
+	}
+	Deformer: 401, "SubDeformer::", "Cluster" {
+		Version: 100
+		Indexes: *8 {
+			a: 0,1,2,3,4,5,6,7
+		}
+		Weights: *8 {
+			a: 1,1,1,1,1,1,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+		}
+	}
+	Deformer: 402, "SubDeformer::", "Cluster" {
+		Version: 100
+		Indexes: *8 {
+			a: 8,9,10,11,12,13,14,15
+		}
+		Weights: *8 {
+			a: 1,1,1,1,1,1,1,1
+		}
+		Transform: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,-100,0,1
+		}
+		TransformLink: *16 {
+			a: 1,0,0,0,0,1,0,0,0,0,1,0,0,100,0,1
+		}
+	}
+	AnimationStack: 500, "AnimStack::nod", "" {
+		Properties70:  {
+			P: "LocalStop", "KTime", "Time", "",92372316000
+			P: "ReferenceStop", "KTime", "Time", "",92372316000
+		}
+	}
+	AnimationLayer: 501, "AnimLayer::BaseLayer", "" {
+	}
+	AnimationCurveNode: 502, "AnimCurveNode::R", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A",0
+			P: "d|Y", "Number", "", "A",0
+			P: "d|Z", "Number", "", "A",0
+		}
+	}
+	AnimationCurve: 503, "AnimCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,46186158000,92372316000
+		}
+		KeyValueFloat: *3 {
+			a: 0,0,90
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+}
+Connections:  {
+	C: "OO",300,0
+	C: "OO",301,0
+	C: "OO",302,301
+	C: "OO",311,301
+	C: "OO",312,302
+	C: "OO",100,300
+	C: "OO",200,300
+	C: "OO",400,100
+	C: "OO",401,400
+	C: "OO",402,400
+	C: "OO",301,401
+	C: "OO",302,402
+	C: "OO",501,500
+	C: "OO",502,501
+	C: "OP",502,302, "Lcl Rotation"
+	C: "OP",503,502, "d|Z"
+}

@@ -1,0 +1,14 @@
+# A small roof
+mtllib roof.mtl
+v -1 0 -1
+v 1 0 -1
+v 1 0 1
+v -1 0 1
+v 0 1 0
+usemtl red
+f 2 1 5
+f 3 2 5
+f 4 3 5
+f 1 4 5
+usemtl grey
+f 1 2 3 4

@@ -30,7 +30,7 @@ const STEP: f32 = 4.0;
 const CALM: u32 = 40;
 const RAYS: usize = 24;
 /// Width of the mirror image's faces.
-const SIDE: usize = 64;
+const SIDE: usize = 128;
 const AXES: [Vec3; 6] = [Vec3::NEG_X, Vec3::X, Vec3::NEG_Y, Vec3::Y, Vec3::NEG_Z, Vec3::Z];
 
 /// How an entity's materials look to light: one surface for each, and which of them stop light.
@@ -100,6 +100,8 @@ struct Mirror {
     n: u32,
     /// Averages over the six sides of the picture last given out.
     cube: Option<[Vec3; 6]>,
+    /// Looks since the light or the scene changed.
+    since: u32,
 }
 
 /// The worker, as the game sees it.
@@ -114,6 +116,8 @@ pub struct Live {
     last: Instant,
     sky: Option<(u64, Arc<(Vec<Vec3>, usize)>)>,
     ground: Option<(u64, Arc<Geo>, Arc<Vec<Surface>>)>,
+    /// Where things were when they last counted as moved.
+    placed: HashMap<u64, Affine3A>,
     fresh: bool,
 }
 
@@ -301,6 +305,8 @@ struct Grid {
     open: Vec<bool>,
     /// How far it is to what stands in the way, in cells, toward each of the six sides.
     far: Vec<[f32; 6]>,
+    /// 1 with nothing but sky straight above, 0 under a roof. Rain and snow need it.
+    roof: Vec<f32>,
 }
 
 fn slot(c: IVec3) -> usize {
@@ -310,7 +316,7 @@ fn slot(c: IVec3) -> usize {
 
 impl Grid {
     fn new(cell: f32) -> Grid {
-        Grid { cell, at: IVec3::MIN / 4, val: vec![[Vec3::ZERO; 6]; COUNT], n: vec![0; COUNT], open: vec![true; COUNT], far: vec![[2.0; 6]; COUNT] }
+        Grid { cell, at: IVec3::MIN / 4, val: vec![[Vec3::ZERO; 6]; COUNT], n: vec![0; COUNT], open: vec![true; COUNT], far: vec![[2.0; 6]; COUNT], roof: vec![1.0; COUNT] }
     }
     fn half() -> IVec3 {
         ivec3(NX as i32, NY as i32, NZ as i32) / 2
@@ -338,7 +344,7 @@ impl Grid {
         self.at = want;
         for i in 0..COUNT {
             let c = self.cell_of(i);
-            if c.cmplt(old).any() || c.cmpge(old + n).any() { self.n[i] = 0; self.val[i] = [Vec3::ZERO; 6]; self.open[i] = true; self.far[i] = [2.0; 6]; }
+            if c.cmplt(old).any() || c.cmpge(old + n).any() { self.n[i] = 0; self.val[i] = [Vec3::ZERO; 6]; self.open[i] = true; self.far[i] = [2.0; 6]; self.roof[i] = 1.0; }
         }
     }
     /// Whether a point has a clear way to a place `d` cells from it.
@@ -402,7 +408,7 @@ fn shape(g: &Geo, solid: u64, model: Option<Arc<Model>>) -> Shape {
 
 impl Worker {
     fn new(cell: f32) -> Worker {
-        Worker { shapes: HashMap::new(), grids: [Grid::new(cell), Grid::new(cell * STEP)], seen: HashMap::new(), lamps: vec![], light: 0, pass: 0, sky_cube: [Vec3::ZERO; 6], mirror: Mirror { at: Vec3::MAX, sum: vec![], n: 0, cube: None }, eye: Vec3::ZERO }
+        Worker { shapes: HashMap::new(), grids: [Grid::new(cell), Grid::new(cell * STEP)], seen: HashMap::new(), lamps: vec![], light: 0, pass: 0, sky_cube: [Vec3::ZERO; 6], mirror: Mirror { at: Vec3::MAX, sum: vec![], n: 0, cube: None, since: 0 }, eye: Vec3::ZERO }
     }
 
     /// Takes over a new state of the scene and marks what it can have changed.
@@ -433,6 +439,8 @@ impl Worker {
         let light = { let mut h = std::hash::DefaultHasher::new(); (s.sun * 100.0).round().as_ivec3().hash(&mut h); (s.sun_dir * 200.0).round().as_ivec3().hash(&mut h); (Arc::as_ptr(&s.sky) as usize, (s.ambient * 100.0) as i32).hash(&mut h); h.finish() };
         let all = gone || light != self.light || spots.len() > 400;
         self.light = light;
+        // What the mirror showed fades into what is there now.
+        if all || !spots.is_empty() { self.mirror.n = self.mirror.n.min(if all { 1 } else { 4 }); self.mirror.since = 0; }
         for g in &mut self.grids {
             let near = g.cell * 6.0;
             for i in 0..COUNT {
@@ -498,7 +506,7 @@ impl Worker {
         for k in 0..2 {
             let me = &*self;
             let g = &me.grids[k];
-            let new: Vec<([Vec3; 6], bool, [f32; 6])> = (0..COUNT).into_par_iter().with_min_len(64).map(|i| {
+            let new: Vec<([Vec3; 6], bool, [f32; 6], bool)> = (0..COUNT).into_par_iter().with_min_len(64).map(|i| {
                 let p = g.point(g.cell_of(i));
                 // Points that have just come into view start with a better guess.
                 let rays = if g.n[i] == 0 { RAYS * 3 } else { RAYS };
@@ -528,14 +536,16 @@ impl Worker {
                     for _ in 0..n { if let Some((d, l)) = w.aim(p, None, &mut rng) { for (f, a) in AXES.iter().enumerate() { sum[f] += l * d.dot(*a).max(0.0) / n as f32; } } }
                 }
                 for f in 0..6 { far[f] = if near[f] > 0.0 { far[f] / near[f] } else { 2.0 }; }
-                (sum, behind * 4 <= rays, far)
+                let above = Vec3::new(rng.f32() - 0.5, 0.0, rng.f32() - 0.5) * g.cell;
+                (sum, behind * 4 <= rays, far, w.hit(p + above, Vec3::Y, 200.0).is_none())
             }).collect();
             let g = &mut self.grids[k];
-            for (i, (v, open, far)) in new.into_iter().enumerate() {
+            for (i, (v, open, far, sky)) in new.into_iter().enumerate() {
                 g.n[i] = (g.n[i] + 1).min(96);
                 let a = 1.0 / g.n[i] as f32;
                 for f in 0..6 { let o = g.val[i][f]; g.val[i][f] = o + (v[f] - o) * a; }
                 for f in 0..6 { let o = g.far[i][f]; g.far[i][f] = o + (far[f] - o) * a; }
+                g.roof[i] += (sky as u32 as f32 - g.roof[i]) * a;
                 g.open[i] = open;
             }
         }
@@ -544,7 +554,7 @@ impl Worker {
     /// One more look around from the camera. Gives a finished picture now and then, as sharpening one for
     /// every roughness takes longer than the rays.
     fn reflect(&mut self, w: &World_) -> Option<(Image, Image)> {
-        if self.mirror.sum.is_empty() || self.mirror.at.distance(self.eye) > 1.0 { self.mirror = Mirror { at: self.eye, sum: vec![Vec3::ZERO; 6 * SIDE * SIDE], n: 0, cube: self.mirror.cube }; }
+        if self.mirror.sum.is_empty() || self.mirror.at.distance(self.eye) > 1.0 { self.mirror = Mirror { at: self.eye, sum: vec![Vec3::ZERO; 6 * SIDE * SIDE], n: 0, cube: self.mirror.cube, since: 0 }; }
         let (me, at) = (&*self, self.mirror.at);
         let new: Vec<Vec3> = (0..6 * SIDE * SIDE).into_par_iter().with_min_len(64).map(|i| {
             let mut rng = Rng::new((me.pass as u64) << 32 | 1 << 31 | i as u64);
@@ -559,9 +569,10 @@ impl Worker {
         }).collect();
         let m = &mut self.mirror;
         m.n += 1;
+        m.since += 1;
         let a = 1.0 / m.n as f32;
         for (o, v) in m.sum.iter_mut().zip(&new) { *o += (*v - *o) * a; }
-        if ![3, 8, 20, 40].contains(&m.n) { return None; }
+        if ![3, 8, 20, 40].contains(&m.since) { return None; }
         let raw: Vec<u8> = m.sum.iter().flat_map(|v| half(*v, 1.0)).collect();
         let mut cube = [Vec3::ZERO; 6];
         for (f, a) in AXES.iter().enumerate() {
@@ -587,7 +598,7 @@ impl Worker {
                     let i = slot(g.at + ivec3(x as i32, y as i32, z as i32));
                     let q = |f: usize| (g.far[i][f].clamp(0.0, 1.0) * 31.0).round();
                     let o = (x + y * NX) * 8;
-                    out[o..o + 8].copy_from_slice(&half(vec3(q(0) + 32.0 * q(1), q(2) + 32.0 * q(3), q(4) + 32.0 * q(5)), (g.open[i] && g.n[i] > 0) as u32 as f32));
+                    out[o..o + 8].copy_from_slice(&half(vec3(q(0) + 32.0 * q(1), q(2) + 32.0 * q(3), q(4) + 32.0 * q(5)), if g.open[i] && g.n[i] > 0 { 0.25 + 0.75 * g.roof[i] } else { 0.0 }));
                 } }
                 return;
             }
@@ -694,7 +705,7 @@ fn drive(w: &mut World) {
         // Its brightness is negative so that the shader knows it from a baked volume and reads it in its own way.
         let probe = w.spawn((Owned, Name::new("live light"), LightProbe::default(), IrradianceVolume { voxels: h, intensity: -env::white(), ..default() }, Transform::default(), Visibility::default())).id();
         let mirror = w.spawn((Owned, Name::new("live reflections"), Transform::from_translation(Vec3::splat(1e9)), Visibility::default())).id();
-        w.insert_resource(Live { tx, shared, probe, mirror, key: 0, version: 0, last: Instant::now() - Duration::from_secs(9), sky: None, ground: None, fresh: true });
+        w.insert_resource(Live { tx, shared, probe, mirror, key: 0, version: 0, last: Instant::now() - Duration::from_secs(9), sky: None, ground: None, placed: HashMap::new(), fresh: true });
     }
     show(w);
     if w.resource::<Live>().last.elapsed() < Duration::from_millis(80) { return; }
@@ -729,7 +740,7 @@ fn show(w: &mut World) {
 
 /// Looks at the scene and tells the worker if anything that matters is different.
 fn observe(w: &mut World) {
-    let e = w.resource::<EnvState>().env.clone();
+    let e = w.resource::<EnvState>().env.under_clouds();
     let Some(eye) = w.query_filtered::<&Transform, With<MainCamera>>().iter(w).next().map(|t| t.translation) else { return };
     let reach = vec3(NX as f32, NY as f32, NZ as f32) * e.gi_cell * STEP * 0.5 + 40.0;
     let (lo, hi) = (eye - reach, eye + reach);
@@ -737,6 +748,8 @@ fn observe(w: &mut World) {
     let lua = w.non_send::<crate::script::Vm>().lua.clone();
     let mut h = std::hash::DefaultHasher::new();
     let mut things = Vec::new();
+    let old = std::mem::take(&mut w.resource_mut::<Live>().placed);
+    let mut placed = HashMap::with_capacity(old.len());
     for (id, model, tf, _) in list {
         let (c, x) = ((model.min + model.max) * 0.5, (model.max - model.min) * 0.5);
         let m = tf.matrix3;
@@ -751,6 +764,9 @@ fn observe(w: &mut World) {
             l
         } };
         if lit.solid == 0 || tf.matrix3.determinant().abs() < 1e-9 { continue; }
+        // What only trembles, such as a parked car on its springs, has not moved.
+        let tf = match old.get(&id.to_bits()) { Some(o) if o.abs_diff_eq(tf, 0.008) => *o, _ => tf };
+        placed.insert(id.to_bits(), tf);
         (id.to_bits(), ptr, Arc::as_ptr(&lit.surf) as usize).hash(&mut h);
         for v in [tf.translation, tf.matrix3.x_axis, tf.matrix3.y_axis, tf.matrix3.z_axis] { (Vec3::from(v) * 200.0).round().as_ivec3().hash(&mut h); }
         things.push(Thing { id: id.to_bits(), model: Some(model), made: None, tf: tf.into(), surf: lit.surf, solid: lit.solid, lo: a.into(), hi: b.into() });
@@ -774,13 +790,14 @@ fn observe(w: &mut World) {
     let lamps: Vec<Lamp> = gi::lamps(w, |_, _| true).into_iter().filter(|l| l.pos.cmpgt(lo - l.range).all() && l.pos.cmplt(hi + l.range).all()).collect();
     for l in &lamps { ((l.pos * 100.0).round().as_ivec3(), (l.power * 200.0).round().as_ivec3(), (l.dir * 100.0).round().as_ivec3()).hash(&mut h); }
     let sky = sky(w, &e);
-    let sun = if e.sun_shadows || e.sun_intensity > 0.0 { e.sun_color * e.sun_intensity * gi::unit() } else { Vec3::ZERO };
+    let sun = if e.sun_shadows || e.sun_intensity > 0.0 { e.sun_color * e.sunlight(255.0) * gi::unit() } else { Vec3::ZERO };
     ((sun * 100.0).round().as_ivec3(), (e.sun_dir() * 300.0).round().as_ivec3(), Arc::as_ptr(&sky) as usize, (e.ambient * 100.0) as i32, (e.gi_cell * 100.0) as i32).hash(&mut h);
     // The grids move in strides of four fine cells.
     (eye / (e.gi_cell * 4.0)).round().as_ivec3().hash(&mut h);
     let key = h.finish();
     let mut l = w.resource_mut::<Live>();
     l.last = Instant::now();
+    l.placed = placed;
     if key == l.key { return; }
     l.key = key;
     l.version += 1;

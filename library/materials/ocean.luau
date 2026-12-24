@@ -1,5 +1,5 @@
 -- Open water with real waves, refraction, depth colour and foam. `world.water{...}` puts it in place and sets its waves.
-return { rough = 0.05, reflectance = 0.5, fog = true, uniforms = {
+return { weather = false, rough = 0.05, reflectance = 0.5, fog = true, uniforms = {
 	w1 = { -0.5, -0.86, 0.12, 18 }, w2 = { -0.81, -0.59, 0.07, 11 }, w3 = { 0.12, -0.99, 0.045, 7.2 }, w4 = { -0.99, -0.14, 0.027, 4.7 }, w5 = { 0.56, -0.83, 0.018, 3.1 }, w6 = { -0.7, -0.71, 0.012, 1.9 },
 	steep = 0.8, shallow = "#2b8f8a", deep = "#04222e", foam = "#dfeaea", clarity = 6, ripples = 1,
 }, functions = [[

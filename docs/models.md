@@ -1,6 +1,6 @@
 # Models
 
-`models/x.luau` returns `{ build = function(p) ... return geo end }`, or `{ file = "files/x.glb", scale = 1 }`.
+`models/x.luau` returns `{ build = function(p) ... return geo end }`, or `{ file = "files/x.glb", scale = 1 }` for a model from another program: `.glb .gltf .fbx .obj`, with its materials, textures (inside the file, beside it or in `textures/`), bones and clips. Units and axes are converted. `model = "files/x.fbx"` uses one directly, and `world.modelInfo("files/x.fbx")` lists its clips, bones and size.
 
 | Key | Meaning |
 |---|---|

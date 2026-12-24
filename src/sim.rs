@@ -130,7 +130,7 @@ fn drive(world: &mut World, state: &mut SystemState<(SpatialQuery, Bodies, Query
             let (vl, vs) = (vel.dot(ahead), vel.dot(side));
             let share = m / n;
             let locked = w.hand && hand > 0.1;
-            let mu = grip * if locked { 0.55 } else { 1.0 };
+            let mu = grip * if locked { 0.7 } else { 1.0 };
             let most = mu * w.load;
             let mut fs = -vs * share / dt * 0.7;
             // Tyres stick when the car stands, so it stays where it was parked.
@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn cloth_rests_on_a_ball_without_falling_through() {
-        let at = Affine3A::from_rotation_translation(Quat::from_rotation_x(-1.5708), vec3(0.0, 1.6, 1.0));
+        let at = Affine3A::from_rotation_translation(Quat::from_rotation_x(-1.5708), vec3(0.0, 1.6, -1.0));
         let mut s = Strand::cloth(at, vec2(2.0, 2.0), 15, 15, 0.5, default());
         let ball = |p: Vec3, r: f32| { let d = p.length(); (d < 1.0 + r).then(|| (p / d.max(1e-6), d < 1.0)) };
         for i in 0..240 { s.step(1.0 / 60.0, Vec3::NEG_Y * 9.81, i as f32 / 60.0, &|_| None, &ball); }

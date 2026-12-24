@@ -21,6 +21,8 @@ import bevy_pbr::render::forward_io::{Vertex, VertexOutput, FragmentOutput, deco
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::mesh_view_bindings::globals as view_globals;
 @if(!PREPASS_PIPELINE)
+import bevy_pbr::render::mesh_view_bindings::lights;
+@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing};
 @if(!PREPASS_PIPELINE && SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
@@ -298,7 +300,7 @@ fn eval_surface(c: Ctx) -> Surf {
     s.albedo = U.base.rgb * c.color.rgb; s.alpha = U.base.a * c.color.a;
     s.normal = c.wnormal; s.rough = U.surf.x; s.metal = U.surf.y;
     s.emissive = U.emissive.rgb; s.ao = 1.0; s.height = 0.5; s.reflectance = 0.5;
-    s.unlit = U.flags.y != 0u;
+    s.unlit = (U.flags.y & 1u) != 0u;
     //@SURF_DEFAULTS
     let flags = U.flags.x;
     if flags != 0u {
@@ -475,6 +477,27 @@ fn gi_light(P: vec3<f32>, n: vec3<f32>, V: vec3<f32>, N: vec3<f32>, R: vec3<f32>
     if kb > 0.0 { let s = gi_spot((b + 0.5) * GRID, 0u); let k = kb; out.soft = mix(out.soft, gi_cube(s.xyz, 0.0, N), k); out.seen = mix(out.seen, gi_cube(s.xyz, 0.0, R), k); }
     return out;
 }
+/// How much open sky is straight above a place: 0 under a roof.
+fn gi_sky(P: vec3<f32>, n: vec3<f32>) -> f32 {
+    if light_probes.irradiance_volume_count == 0 || light_probes.irradiance_volumes[0].intensity >= 0.0 { return 1.0; }
+    let fine = gi_note(0u); let wide = gi_note(1u);
+    let c = (vec4<f32>(P, 1.0) * light_probes.irradiance_volumes[0].light_from_world_transposed) * GRID * wide.w;
+    let a = (c / wide.w + n * 0.5) / GRID;
+    let b = ((c - fine.xyz) / fine.w + n * 0.5) / GRID;
+    let near = gi_inside(b) > 0.0;
+    if !near && gi_inside(a) <= 0.0 { return 1.0; }
+    let q = clamp((select(a, b, near) + 0.5) * GRID, vec3<f32>(0.5), GRID - 0.5) - 0.5;
+    let k = min(floor(q), GRID - 2.0); let f = q - k;
+    var sum = 0.0; var all = 0.0001;
+    for (var i = 0u; i < 8u; i++) {
+        let o = vec3<f32>(vec3<u32>(i & 1u, (i >> 1u) & 1u, i >> 2u));
+        let v = gi_load(vec3<u32>(k + o) + vec3<u32>(0u, 0u, 192u + select(32u, 0u, near))).w;
+        if v == 0.0 { continue; }
+        let t = 1.0 - abs(f - o); let w = t.x * t.y * t.z;
+        sum += (v - 0.25) / 0.75 * w; all += w;
+    }
+    return smoothstep(0.25, 0.75, sum / all);
+}
 /// Bounced light for a surface. It takes the place of what the renderer would add for the sky, and
 /// dims the sky's reflection where little of the sky can be seen.
 fn live_light(pbr: ptr<function, pbr_types::PbrInput>) -> vec3<f32> {
@@ -498,6 +521,61 @@ fn live_light(pbr: ptr<function, pbr_types::PbrInput>) -> vec3<f32> {
     (*pbr).diffuse_occlusion = vec3<f32>(0.0);
     (*pbr).specular_occlusion *= open;
     return light;
+}
+}
+
+@if(!PREPASS_PIPELINE && !IRRADIANCE_VOLUME)
+fn gi_sky(P: vec3<f32>, n: vec3<f32>) -> f32 { return 1.0; }
+
+@if(!PREPASS_PIPELINE) {
+/// Rings where drops fall into standing water: how the surface leans.
+fn drops(p: vec2<f32>, t: f32, rain: f32) -> vec2<f32> {
+    var lean = vec2<f32>(0.0);
+    for (var i = 0; i < 2; i++) {
+        let q = p * (3.1 + f32(i) * 1.3) + f32(i) * 17.3; let cell = floor(q);
+        let h = hash22(cell + f32(i) * 71.0); let age = t * 1.4 + h.x; let life = fract(age);
+        let again = hash22(cell + floor(age) * 13.0);
+        if again.x > rain { continue; }
+        let d = q - cell - 0.5 - (again.yx - 0.5) * 0.4; let l = length(d); let r = life * 0.42;
+        lean += d / max(l, 0.001) * sin((l - r) * 60.0) * smoothstep(0.1, 0.0, abs(l - r)) * (1.0 - life) * (1.0 - life);
+    }
+    return lean;
+}
+/// Rain makes surfaces dark and shiny and stands in the low places of level ground; snow lies on what faces up.
+fn weather(s: ptr<function, Surf>, c: Ctx) {
+    let code = lights.ambient_color.w;
+    if code < 1.0 || (params().flags.y & 2u) != 0u { return; }
+    let sky = gi_sky(c.wpos, c.wnormal);
+    let wet = floor(code / 65536.0) / 255.0 * sky; let snow = floor((code % 65536.0) / 256.0) / 255.0 * sky; let rain = (code % 256.0) / 255.0 * sky;
+    let up = c.wnormal.y; let at = c.wpos.xz;
+    if wet > 0.0 {
+        let w = wet * sat(up * 0.7 + 0.65);
+        // Only what soaks up water gets darker; metal and polish just shine.
+        let soak = w * (1.0 - (*s).metal) * smoothstep(0.15, 0.6, (*s).rough);
+        (*s).albedo = mix((*s).albedo, (*s).albedo * (0.38 + 0.25 * (*s).albedo), soak * 0.85);
+        (*s).rough = mix((*s).rough, (*s).rough * 0.42 + 0.04, w);
+        let low = noise2u(at * 0.31) * 0.62 + noise2u(at * 1.27 + 9.0) * 0.26 + (*s).height * 0.3;
+        let pool = smoothstep(0.0, 0.07, wet * 0.72 - 0.12 - low + 0.12 * wet) * smoothstep(0.955, 0.99, up);
+        if pool > 0.0 {
+            var lean = vec2<f32>(noise2(at * 2.1 + c.time * 0.7), noise2(at * 2.3 - c.time * 0.6)) * 0.006;
+            if rain > 0.0 && c.dist < 28.0 { lean += drops(at, c.time, rain) * 0.16 * sat(2.0 - c.dist / 14.0); }
+            (*s).albedo *= mix(1.0, mix(0.55, 0.9, (*s).metal), pool); (*s).rough = mix((*s).rough, 0.035, pool);
+            (*s).normal = normalize(mix((*s).normal, normalize(vec3<f32>(lean.x, 1.0, lean.y)), pool));
+            (*s).reflectance = mix((*s).reflectance, 0.5, pool); (*s).ao = mix((*s).ao, 1.0, pool);
+        }
+    }
+    if snow > 0.0 {
+        // It starts in patches and the hollows, then covers all that is not too steep.
+        let patches = noise2u(at * 0.6) * 0.5 + noise2u(at * 3.7) * 0.2 + (*s).height * 0.3;
+        let hold = mix(1.05, 0.25, snow) + patches * 0.55 * (1.0 - snow * 0.75);
+        let k = smoothstep(hold - 0.12, hold + 0.1, mix(up, (*s).normal.y, 0.45)) * sat(snow * 6.0);
+        let q = at * 9.0; let e = 0.35;
+        let bump = vec2<f32>(noise2(q + vec2<f32>(e, 0.0)) - noise2(q - vec2<f32>(e, 0.0)), noise2(q + vec2<f32>(0.0, e)) - noise2(q - vec2<f32>(0.0, e))) * 0.14 * sat(1.5 - c.dist / 30.0);
+        let glint = step(0.9985, hash21(floor(at * 260.0))) * sat(1.0 - c.dist / 9.0);
+        (*s).albedo = mix((*s).albedo, vec3<f32>(0.82, 0.86, 0.92), k); (*s).rough = mix((*s).rough, mix(0.72, 0.15, glint), k); (*s).metal *= 1.0 - k;
+        (*s).normal = normalize(mix((*s).normal, normalize(c.wnormal - vec3<f32>(bump.x, 0.0, bump.y)), k)); (*s).ao = mix((*s).ao, 1.0, k * 0.7);
+        (*s).emissive *= 1.0 - k * 0.85;
+    }
 }
 }
 
@@ -543,6 +621,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let c = make_ctx(in, is_front);
     var s = eval_surface(c);
     alpha_test(s.alpha);
+    weather(&s, c);
     let P = params();
     var pbr = pbr_types::pbr_input_new();
     pbr.flags = mesh[in.instance_index].flags;

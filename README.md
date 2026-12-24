@@ -26,13 +26,12 @@ The programs are not signed with a paid certificate, so the first start asks for
 
 A GPU with Vulkan, Metal or DirectX 12 is needed for real-time speed.
 
-## Use it with an agent
-Besides the assistant in the window, any agent can drive the engine from its own terminal.
+## Plug in any AI
+Press **Connect an AI** on the start page and choose Claude Code, Claude Desktop, Codex, Cursor, VS Code, Windsurf or Gemini CLI. That adds the engine to the program's own list of tools (MCP); your other settings stay, and a copy of the old file is kept. From a terminal: `./ultra connect`, or `./ultra connect codex`. For anything else, *Copy settings for another program* gives you the lines to paste.
 
-**Claude Code**: run `claude` in the Ultra Maker folder and approve the `ultra` server when asked.
-**Codex**: run `codex` in the same folder and trust the project.
+After that the AI needs nothing but this connection: no open window, no particular folder, no access to your files. Through seven tools it reads the manual, writes and edits files, sees pictures of every asset and scene, plays the game with simulated input and checks the result, measures performance, and can take back any change, as every state of a game is kept.
 
-The downloaded application writes the settings both need into its folder (`Ultra Maker` in your home folder). In a copy of this repository on Windows, change the command in `.mcp.json` to `"cmd"` with `"args": ["/c", "ultra.cmd", "mcp"]`, and the same in `.codex/config.toml`.
+It also works without connecting: run `claude` or `codex` in the Ultra Maker folder and approve the `ultra` server when asked. In a copy of this repository on Windows, first change the command in `.mcp.json` to `"cmd"` with `"args": ["/c", "ultra.cmd", "mcp"]`, and the same in `.codex/config.toml`.
 
 Then ask for what you want: *"Make a top-down shooter in a flooded city at night"*, *"the oak looks flat, give it more branches"*. With the application open, click something and say "make this taller": the agent sees your selection and the changes you made by hand.
 
@@ -45,15 +44,20 @@ Then ask for what you want: *"Make a top-down shooter in a flooded city at night
 | `./ultra new <game> [template]` | start a game from `empty`, `fps`, `topdown` or `openworld` |
 | `./ultra check <game>` | build every asset and list errors |
 | `./ultra export <game> [windows] [mac] [linux] [all]` | make programs to give to people |
+| `./ultra connect [program]` | give an AI program the engine's tools |
 | `./ultra docs [page]` | the manual; `docs library` lists everything ready to use |
 
 ## What is in the box
-- **Modelling**: polygon tools, sculpting with signed distance fields, watertight booleans, bevels, automatic LODs, fracture, automatic skinning, glTF import
+- **Modelling**: polygon tools, sculpting with signed distance fields, watertight booleans, bevels, automatic LODs, fracture, automatic skinning; import of FBX, OBJ and glTF with bones, clips and textures
 - **Surfaces**: GPU-generated PBR textures, custom shader code for surface, vertex and lighting, decals
 - **Library**: over a hundred ready-made materials, effects, screen filters, textures and sounds, each adjustable without copying: force fields, holograms, lava, glass, car paint, fire, lightning, ink outlines, night vision...
-- **Light**: baked bounced light and reflections from a built-in path tracer, light shafts, physical or painted skies
+- **Light**: live global illumination and reflections without baking (open a door and the room lights up), or baked by a built-in path tracer; light shafts, physical or painted skies
+- **Weather**: clouds with depth that you can fly through, rain that stays off indoor floors, puddles, settling snow, storms with lightning, all from one line
 - **Worlds**: endless or eroded terrain streamed around the player, tens of thousands of scattered plants and rocks
-- **Motion**: skeletal animation with layers, masks and IK, ragdolls, GPU particles, physics, destruction
+- **Motion**: skeletal animation with layers, masks and IK, ragdolls, state machines, GPU particles, destruction
+- **Physics**: vehicles, water with waves that things float in, ropes, cloth, characters, joints
+- **Cutscenes**: camera moves, actors, subtitles, sound and events on one timeline
+- **Multiplayer**: host and join over UDP, shared entities that move smoothly for everyone, and tests that run several players at once
 - **The rest**: synthesised or recorded sound, music, interface, navigation, save games
 
 ## Layout

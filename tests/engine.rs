@@ -208,7 +208,7 @@ fn mcp_handshake_is_fast_and_complete() {
     // Claude Code cuts instructions at 4096 characters.
     assert!(r["result"]["instructions"].as_str().unwrap().len() < 4000);
     let r = rpc(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
-    assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 7);
     assert!(t.elapsed().as_secs() < 5, "Codex allows ten seconds to start");
     let r = rpc(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "docs", "arguments": {"topic": "models#sdf"}}}));
     assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("sdf"));
@@ -243,6 +243,78 @@ fn everything_draws_within_the_limits_of_older_macs() {
     let shot = |e: &mut Engine, m: &str| e.ok("look", json!({"asset": m, "size": [96, 64]}))["images"][0].as_str().unwrap().to_string();
     e.ok("exec", json!({"code": "world.material('yellow_paint', { color = 'gold' })"}));
     assert!(shot(&mut e, "materials/gold") != shot(&mut e, "materials/yellow_paint"));
+}
+
+/// Everything an agent without file tools can do: write, see, get told what is wrong, go back.
+#[test]
+fn files_are_written_shown_and_brought_back() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "f", "template": "empty"}));
+    let r = e.ok("files", json!({"action": "write", "files": {"models/a.luau": "return { build = function() return geo.box(1, 1, 1):mat('slime') end }", "materials/slime.luau": "return { base = 'lava' }"}}));
+    assert_eq!(r["images"].as_array().unwrap().len(), 1, "what was written is shown");
+    let r = e.ok("files", json!({"action": "edit", "path": "models/a", "old": "geo.box(1, 1, 1)", "new": "geo.sphere(2)"}));
+    assert!(r["text"].as_str().unwrap().contains("size = vec3(4, 4, 4)"), "{}", r["text"]);
+    let r = e.raw("files", json!({"action": "write", "path": "scripts/bad.luau", "content": "return { update = function( end }"}));
+    assert!(r["error"] == true && r["text"].as_str().unwrap().contains("scripts/bad.luau:1"));
+    // A scene that could not be built keeps saying so until it is mended.
+    e.raw("files", json!({"action": "write", "look": false, "files": {"scenes/odd.luau": "return function(world) world.spawn({ model = 'nowhere' }) end"}}));
+    for _ in 0..2 { let r = e.raw("exec", json!({"game": "f", "scene": "odd", "code": "return 1"})); assert!(r["text"].as_str().unwrap().contains("nowhere"), "{}", r["text"]); }
+    let r = e.raw("files", json!({"action": "edit", "path": "models/a", "old": "geo.sphere(3)", "new": "x"}));
+    assert!(r["text"].as_str().unwrap().contains("nearest place is:\nreturn { build"), "{}", r["text"]);
+    assert_eq!(e.raw("files", json!({"action": "write", "path": "../x.luau", "content": "1"}))["error"], true);
+    let h = e.ok("project", json!({"action": "history"}));
+    let first = h["text"].as_str().unwrap().lines().find(|l| l.contains("+models/a.luau")).unwrap().split(':').next().unwrap().parse::<u32>().unwrap();
+    e.ok("project", json!({"action": "restore", "to": first, "path": "models/a"}));
+    assert!(e.ok("files", json!({"action": "read", "path": "models/a"}))["text"].as_str().unwrap().contains("geo.box"));
+}
+
+#[test]
+fn files_from_other_programs_come_in() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "i", "template": "empty"}));
+    let to = d.path().join("games/i/files");
+    std::fs::create_dir_all(&to).unwrap();
+    for f in ["post.fbx", "roof.obj", "roof.mtl"] { std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files").join(f), to.join(f)).unwrap(); }
+    // Centimetres become metres, bones lose their program's prefix, the clip bends the upper half.
+    e.ok("play", json!({"game": "i", "steps": [
+        {"exec": "world.post = world.spawn({ model = 'files/post.fbx', pos = vec3(0, 0, 0) }) world.info = world.modelInfo('files/post.fbx') world.roof = world.modelInfo('files/roof.obj')"},
+        {"expect": "(world.info.size - vec3(0.4, 2, 0.4)):length() < 0.001"}, {"expect": "world.info.tris == 28 and world.roof.tris == 6"},
+        {"expect": "table.concat(world.info.bones, ' ') == 'base top' and world.info.clips[1] == 'nod'"},
+        {"exec": "world.post:play('nod', { loop = false })"}, {"wait": 2.1},
+        {"expect": "(world.post:bone('top').pos - vec3(0, 1, 0)):length() < 0.01"}
+    ]}));
+}
+
+#[test]
+fn two_players_share_a_world() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "n", "template": "empty"}));
+    e.ok("files", json!({"action": "write", "look": false, "files": {
+        "prefabs/pawn.luau": "return { model = geo.box(1, 1, 1), body = 'character', tags = { 'pawn' }, scripts = { 'pawn' } }",
+        "scripts/pawn.luau": "return { update = function(self) local e = self.entity if e.mine then e:walk(input.move() * 4) if input.pressed('F') then e.hp = 40 world.net.send('hi', { a = 1 }) end end end }",
+        "scenes/arena.luau": "return function(world) world.spawn({ name = 'floor', model = geo.plane(40, 40), body = 'static' }) world.net.receive('hi', function(d, from) world.heard = from * 10 + d.a end) world.on('net joined', function(id) if world.net.isHost then world.net.spawn('pawn', { pos = vec3(id, 0, 0), owner = id, data = { hp = 100 }, sync = { 'hp' }, name = 'pawn' .. id }) end end) end"}}));
+    e.ok("play", json!({"game": "n", "scene": "arena",
+        "steps": [{"exec": "world.net.start({ port = 47817 })"}, {"until": "world.find('pawn2') ~= nil", "for": 30}, {"until": "world.heard ~= nil", "for": 20}, {"wait": 0.5}, {"expect": "world.heard == 21"}, {"expect": "world.find('pawn2').hp == 40"}, {"expect": "world.find('pawn2').pos.z < -1"}],
+        "guests": [[{"exec": "world.net.join('127.0.0.1:47817')"}, {"until": "world.find('pawn2') ~= nil", "for": 30}, {"expect": "world.find('pawn2').mine"}, {"hold": ["W"], "for": 0.6}, {"tap": "F"}, {"wait": 1}]]}));
+}
+
+#[test]
+fn cars_drive_things_float_and_scenes_play() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "s", "template": "empty"}));
+    e.ok("files", json!({"action": "write", "look": false, "files": {"scenes/a.luau": "return function(world) world.spawn({ name = 'floor', model = geo.box(80, 1, 80), pos = vec3(0, -0.5, 0), body = 'static' }) world.water({ level = -2, size = 60, center = vec3(0, -2, -80), waves = 0.2 }) world.spawn('buggy', { name = 'car', pos = vec3(0, 0.3, 0) }) world.spawn({ name = 'cork', model = geo.box(1, 1, 1), pos = vec3(0, 0, -80), body = { type = 'dynamic', mass = 200 } }) world.spawn({ name = 'lead', model = geo.box(1, 1, 1), pos = vec3(5, 0, -80), body = { type = 'dynamic', mass = 4000 } }) world.rope({ from = vec3(3, 4, 3), length = 2 }).name = 'rope' end"}}));
+    e.ok("play", json!({"game": "s", "scene": "a", "steps": [
+        {"wait": 3}, {"exec": "world.parked = world.find('car').pos"}, {"expect": "world.find('car').vehicle.grounded == 4"},
+        {"expect": "math.abs(world.find('cork').pos.y + 2) < 0.8"}, {"expect": "world.find('lead').pos.y < -4"}, {"expect": "world.find('rope'):point(0, 1).y < 2.3"},
+        {"wait": 1}, {"expect": "world.find('car').pos:dist(world.parked) < 0.1"},
+        {"hold": ["W"], "for": 1.5}, {"expect": "world.find('car').vehicle.speed > 6"}, {"expect": "world.find('car').pos.z < world.parked.z - 3"}, {"hold": ["W", "D"], "for": 0.8}, {"expect": "world.find('car').rot.y < -8"},
+        {"hold": ["Space"], "for": 3.5}, {"expect": "math.abs(world.find('car').vehicle.speed) < 1.5"},
+        {"exec": "world.sequence({ length = 1, camera = { { 0, pos = vec3(0, 5, 9), look = 'car' }, { 1, pos = vec3(4, 5, 9), look = 'car' } }, events = { { 0.5, 'half' } } }) world.on('half', function() world.half = true end)"}, {"wait": 0.6}, {"expect": "world.half and world.playing ~= nil and world.camera.pos.x > 1"}, {"wait": 0.6}, {"expect": "world.playing == nil"}
+    ]}));
 }
 
 #[test]

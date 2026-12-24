@@ -332,10 +332,10 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
     let (geo, surf, lamps, mut keys) = collect(w, lo - 60.0, hi + 60.0)?;
     // The order depends on what was loaded before.
     keys.sort();
-    let e = w.resource::<EnvState>().env.clone();
+    let e = w.resource::<EnvState>().env.under_clouds();
     let mut h = std::hash::DefaultHasher::new();
     keys.hash(&mut h);
-    format!("{:?}", (((e.sun_dir() * 256.0).round().as_ivec3(), e.sun_color, e.sun_intensity, e.top, e.horizon, e.ground, e.cloud_cover), (&e.sky, &e.sky_code, e.ambient), (s.samples, s.bounces, s.probe_size, &s.volumes, &s.probes))).hash(&mut h);
+    format!("{:?}", (((e.sun_dir() * 256.0).round().as_ivec3(), e.sun_color, e.sunlight(255.0), e.top, e.horizon, e.ground, e.cloud_cover), (&e.sky, &e.sky_code, e.ambient), (s.samples, s.bounces, s.probe_size, &s.volumes, &s.probes))).hash(&mut h);
     5u32.hash(&mut h); // format version
     let key = h.finish();
     let dir = w.resource::<Game>().dir.join("baked");
@@ -355,7 +355,7 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
                 env::SkyKind::Color(c) => (vec![*c; 6], 1),
                 _ => env::sky_pixels(w, &env::Env { stars: 0.0, ..e.clone() }, 64)?,
             };
-            let sc = Scene { bvh: Bvh::new(&geo), surf, lamps, sun: e.sun_color * e.sun_intensity * unit(), sun_dir: e.sun_dir(), sky, sky_n, ambient: Vec3::splat(1.0) };
+            let sc = Scene { bvh: Bvh::new(&geo), surf, lamps, sun: e.sun_color * e.sunlight(255.0) * unit(), sun_dir: e.sun_dir(), sky, sky_n, ambient: Vec3::splat(1.0) };
             let mut b = Vec::new();
             for a in &s.volumes { let (d, v) = bake_volume(&sc, a, s.samples, s.bounces); b.extend([d.x, d.y, d.z].iter().flat_map(|x| x.to_le_bytes())); b.extend(v); }
             for a in &s.probes { b.extend(bake_probe(&sc, a, s.probe_size as usize, (s.samples / 4).max(8))); }

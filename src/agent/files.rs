@@ -237,7 +237,7 @@ impl Session {
             if let Some(c) = super::check_code(kind, name) && let Err(m) = script::exec(e.world(), &c, Duration::from_secs(120)) { r.line(format!("ERROR {id}: {m}")); r.error = true; continue; }
             match kind {
                 "models" | "materials" | "textures" | "fx" | "post" | "prefabs" | "sounds" => seen.push(id),
-                "files" if s.rel.ends_with(".glb") || s.rel.ends_with(".gltf") => seen.push(id),
+                "files" if [".glb", ".gltf", ".fbx", ".obj"].iter().any(|e| s.rel.to_lowercase().ends_with(e)) => seen.push(id),
                 "anims" => seen.push(id),
                 _ => world = true,
             }

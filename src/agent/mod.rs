@@ -56,6 +56,9 @@ pub struct Session {
     scene: Option<String>,
     /// Newest file change already loaded.
     stamp: Option<std::time::SystemTime>,
+    /// What went wrong when the scene was loaded. It is repeated until it is mended, as the picture alone
+    /// may look as if all were well.
+    broken: Vec<logs::Entry>,
 }
 
 fn args<T: for<'a> Deserialize<'a>>(v: Value) -> Result<T, String> {
@@ -118,6 +121,12 @@ struct PlayArgs {
     #[serde(default = "yes")]
     fresh: bool,
     size: Option<[u32; 2]>,
+    /// Steps for other players, each in an engine of their own, at the same time.
+    #[serde(default)]
+    guests: Vec<Vec<Value>>,
+    /// Keeps to real time, as players on a network do.
+    #[serde(default)]
+    pace: bool,
 }
 fn yes() -> bool {
     true
@@ -156,7 +165,7 @@ fn names(v: &Value) -> Result<Vec<String>, String> {
 
 impl Session {
     pub fn new(root: &Path) -> Self {
-        Session { engine: None, root: root.into(), game: None, scene: None, stamp: None }
+        Session { engine: None, root: root.into(), game: None, scene: None, stamp: None, broken: vec![] }
     }
 
     pub fn run(&mut self, op: &str, a: Value) -> Reply {
@@ -230,10 +239,18 @@ impl Session {
             self.stamp = stamp;
             history::take(&self.root, &game, "changed");
             let e = self.engine.as_mut().unwrap();
-            script::load_game(e.world(), &game, self.scene.as_deref())?;
+            let before = logs::recent(400).len();
+            self.broken.clear();
+            if let Err(m) = script::load_game(e.world(), &game, self.scene.as_deref()) {
+                self.broken.push(logs::Entry { level: "error", text: m.clone(), count: 1 });
+                return Err(m);
+            }
             // Let physics build its structures and `start` code settle.
             e.frame(TICK);
             e.frame(TICK);
+            self.broken.extend(logs::recent(400).into_iter().skip(before).filter(|l| l.level == "error"));
+        } else {
+            for l in &self.broken { logs::push(l.level, format!("(still) {}", l.text)); }
         }
         Ok(self.engine.as_mut().unwrap())
     }
@@ -258,12 +275,22 @@ impl Session {
 
     fn play(&mut self, a: Value, r: &mut Reply) -> Out {
         let a: PlayArgs = args(a)?;
-        let e = self.open(a.game, a.scene, a.fresh, r)?;
+        let pace = a.pace || !a.guests.is_empty();
+        let root = self.root.clone();
+        self.open(a.game.clone(), a.scene.clone(), a.fresh, r)?;
+        let game = self.game.clone();
+        let e = self.engine.as_mut().unwrap();
+        if pace { crate::net::PATIENCE.store(300, std::sync::atomic::Ordering::Relaxed); }
+        let guests: Vec<_> = a.guests.into_iter().map(|steps| {
+            let (root, args) = (root.clone(), json!({"game": game, "scene": a.scene, "steps": steps, "pace": true, "size": a.size}));
+            std::thread::spawn(move || mcp::Client::new(&root).call("play", args))
+        }).collect();
         let size = a.size.map_or(uvec2(800, 450), UVec2::from);
         let mut shots = Vec::new();
         let mut t = 0.0f64;
         let mut fails = 0;
         let start = std::time::Instant::now();
+        let mut clock = start;
         let sens = 0.12;
         for (i, s) in a.steps.into_iter().enumerate() {
             let n = i + 1;
@@ -291,6 +318,7 @@ impl Session {
             let ticks = (dur.min(600.0) / TICK).round() as u32;
             let mut met = s.until.is_none();
             for k in 0..ticks {
+                if pace { let ahead = t - clock.elapsed().as_secs_f64(); if ahead > 0.0 { std::thread::sleep(Duration::from_secs_f64(ahead)); } else if ahead < -0.25 { clock = std::time::Instant::now() - Duration::from_secs_f64(t); } }
                 {
                     let mut m = e.world().resource_mut::<world_api::FakeMouse>();
                     m.delta = s.look.map_or(Vec2::ZERO, |[y, p]| vec2(-y, -p) / sens / ticks as f32);
@@ -335,6 +363,14 @@ impl Session {
         r.line(format!("played {t:.2}s of game time in {:.1}s{}", start.elapsed().as_secs_f32(), if fails > 0 { format!("; {fails} check(s) FAILED") } else { String::new() }));
         r.error |= fails > 0;
         r.sheet(shots);
+        // The others may still be busy; meanwhile this one has to go on answering them.
+        for (i, g) in guests.into_iter().enumerate() {
+            while !g.is_finished() { e.frame(TICK); std::thread::sleep(Duration::from_millis(8)); }
+            let Ok(v) = g.join() else { return Err(format!("guest {} stopped unexpectedly", i + 1)) };
+            r.line(format!("--- guest {} ---\n{}", i + 1, v["text"].as_str().unwrap_or_default()));
+            r.error |= v["error"] == true;
+            for x in v["images"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) { if let Ok(b) = base64::engine::general_purpose::STANDARD.decode(x) { r.images.push(b); } }
+        }
         Ok(())
     }
 

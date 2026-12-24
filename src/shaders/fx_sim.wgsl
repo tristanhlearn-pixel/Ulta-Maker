@@ -8,6 +8,7 @@ struct Emitter {
     gravity: vec4<f32>, turb: vec4<f32>, attract: vec4<f32>,
     clip: mat4x4<f32>, unclip: mat4x4<f32>,
     user: array<vec4<f32>, 16>,
+//@ROOF
 };
 @group(0) @binding(0) var<uniform> E: Emitter;
 @group(0) @binding(1) var<storage, read_write> P: array<Particle>;
@@ -18,6 +19,7 @@ var<private> rng_state: vec3<f32>;
 fn rand() -> f32 { rng_state = hash33(rng_state * 4096.0 + vec3<f32>(17.0, 59.0, 83.0)); return rng_state.x; }
 fn rand_range(a: f32, b: f32) -> f32 { return mix(a, b, rand()); }
 fn rand_dir() -> vec3<f32> { let z = rand() * 2.0 - 1.0; let a = rand() * TAU; let r = sqrt(max(1.0 - z * z, 0.0)); return vec3<f32>(r * cos(a), z, r * sin(a)); }
+//@ROOF_AT
 //@FUNCTIONS
 
 /// Where new particles appear and which way they head, in emitter space.
@@ -67,6 +69,7 @@ fn spawn(i: u32, k: u32) -> Particle {
     {
 //@INIT
     }
+    if (E.flags & 8u) != 0u && p.pos.y < roof_at(p.pos) - 0.7 { p.life = 0.0; }
     return p;
 }
 
@@ -118,5 +121,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     p.pos += p.vel * dt;
     p.rot += p.spin * dt;
     if (E.flags & 2u) != 0u { collide(&p, dt); }
+    if (E.flags & 8u) != 0u && p.pos.y < roof_at(p.pos) - 0.7 { p.life = 0.0; }
     P[i] = p;
 }

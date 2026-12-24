@@ -325,6 +325,7 @@ pub fn unload(world: &mut World) {
 }
 
 /// Loads `games/<name>` and starts its first scene. Any problem is returned as readable text.
+/// Starts a game from its beginning.
 pub fn load_game(world: &mut World, name: &str, scene: Option<&str>) -> Result<(), String> {
     let root = world.resource::<Root>().0.clone();
     let dir = root.join("games").join(name);
@@ -335,6 +336,7 @@ pub fn load_game(world: &mut World, name: &str, scene: Option<&str>) -> Result<(
         return Err(format!("there is no game called \"{name}\". Games: {}", have.join(", ")));
     }
     unload(world);
+    world.remove_resource::<world_api::Online>();
     assets::trim_cache(&root);
     world.insert_resource(Game { name: name.into(), dir });
     let vm = new_vm(world).map_err(|e| plain(&e))?;

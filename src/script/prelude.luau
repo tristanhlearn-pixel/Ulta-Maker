@@ -147,6 +147,7 @@ end
 function Entity:destroy()
 	-- "Clear everything" loops meet the camera too; without it nothing could be drawn again.
 	if byId[self.id] ~= self or self == world.camera then return end
+	if rawget(self, "net") then world.net._drop(self) end
 	for _, c in rawget(self, "_children") or {} do c:destroy() end
 	for _, s in rawget(self, "_scripts") or {} do
 		s._dead = true
@@ -691,6 +692,184 @@ function world.rigs.path(shots, done)
 	end
 end
 
+---------------------------------------------------------------- multiplayer
+-- One player hosts and decides; the others join by address. world.net.spawn makes things everybody sees.
+local net = { RATE = 20, DELAY = 0.1, me = 1, on = false, players = {} }
+world.net = net
+local shared, nextShared, netHandlers, netSendAt = {}, 1, {}, 0
+local function netInfo() local i = E.netInfo() if i then net.on, net.me, net.isHost = true, i.me, i.host net.players = i.players else net.on, net.me, net.isHost = false, 1, false net.players = {} end end
+netInfo()
+-- net.start({ port = 7777, players = 8, name = "Ada" })
+function net.start(o)
+	o = o or {}
+	check("net.start", o, set("port", "players", "name"))
+	local p = E.netHost(o.port or 7777, o.players or 8, o.name or "host")
+	netInfo()
+	return p
+end
+-- net.join("192.168.1.20", { name = "Bob" }); world.on("net joined"/"net failed", ...) tells how it went.
+function net.join(addr, o)
+	o = o or {}
+	check("net.join", o, set("name"))
+	E.netJoin(addr, o.name or "guest")
+	netInfo()
+end
+function net.leave()
+	E.netLeave()
+	netInfo()
+	for id, s in table.clone(shared) do if not s.mine then s.entity:destroy() end shared[id] = nil end
+end
+-- Messages: net.send("fire", { at = p }) reaches everybody else; `to` picks one player, `fast` allows it to get lost.
+function net.send(name, data, o)
+	if not net.on then return end
+	o = o or {}
+	check("net.send", o, set("to", "fast"))
+	local m = { "m", name, data, net.me, o.to }
+	if net.isHost then E.netSend(o.to, nil, m, not o.fast) else E.netSend(nil, nil, m, not o.fast) end
+end
+function net.receive(name, f) if not netHandlers[name] then netHandlers[name] = {} end table.insert(netHandlers[name], f) end
+local Shared = {}
+Shared.__index = Shared
+local function describe(s) return { "s", s.id, s.owner, s.prefab, s.opts, s.entity.worldPos, E.getRot(s.entity.id), s.values } end
+-- Makes a thing for everybody, from a prefab. Only the host does this. `owner` is the player who moves it;
+-- the names in `sync` are fields of the entity whose changes by the owner or the host reach everyone.
+function net.spawn(prefab, o)
+	if net.on and not net.isHost then error("net.spawn: only the host makes shared things; send it a message asking for one", 2) end
+	o = table.clone(o or {})
+	local s = setmetatable({ id = nextShared, owner = o.owner or 1, prefab = prefab, sync = o.sync or {}, values = {}, last = {} }, Shared)
+	nextShared += 1
+	o.owner = nil o.sync = nil
+	s.opts = { data = o.data, params = o.params, name = o.name, tags = o.tags, scale = o.scale, sync = s.sync }
+	net._make(s, o.pos, o.rot)
+	for _, k in s.sync do s.values[k] = s.entity[k] end
+	if net.on then E.netSend(nil, nil, describe(s), true) end
+	return s.entity
+end
+function net._make(s, pos, rot)
+	s.mine = s.owner == net.me
+	local o = table.clone(s.opts) o.sync = nil
+	o.pos, o.rot = pos, rot
+	if E.exists("prefabs", s.prefab) then
+		-- Elsewhere it only follows, so physics must not pull at it.
+		local p = E.load("prefabs", s.prefab)
+		if type(p) == "function" then p = p(o.params or {}) end
+		local b = p.body
+		if b and not s.mine then
+			local kind = if type(b) == "table" then b.type else b
+			if kind == "dynamic" or kind == "character" then o.body = if type(b) == "table" then { type = "kinematic", shape = b.shape, layer = b.layer } else { type = "kinematic", shape = if kind == "character" then { type = "capsule", radius = 0.35, height = 1.8, at = vec3(0, 0.9, 0) } else nil } end
+		end
+	end
+	o.data = table.clone(o.data or {})
+	o.data.net = s o.data.mine = s.mine
+	s.entity = world.spawn(s.prefab, o)
+	s.track = {}
+	shared[s.id] = s
+end
+function net.find(id) local s = shared[id] return s and s.entity end
+function net._drop(e)
+	local s = rawget(e, "net")
+	if type(s) == "table" and shared[s.id] == s then shared[s.id] = nil if net.on and net.isHost then E.netSend(nil, nil, { "d", s.id }, true) end end
+end
+local function netEvent(ev)
+	if ev.kind == "joined" then
+		netInfo()
+		if net.isHost then
+			for _, s in shared do E.netSend(ev.id, nil, describe(s), true) end
+			E.netSend(ev.id, nil, { "go", world.scene() }, true)
+		else
+			-- What was here before belongs to nobody now.
+			for id, s in table.clone(shared) do shared[id] = nil if s.entity.alive then s.entity:destroy() end end
+		end
+		world.emit("net joined", ev.id, ev.name)
+	elseif ev.kind == "left" then
+		netInfo()
+		if net.isHost then for _, s in table.clone(shared) do if s.owner == ev.id then s.entity:destroy() end end
+		else net.leave() end
+		world.emit("net left", ev.id, ev.name)
+	elseif ev.kind == "failed" then
+		net.leave()
+		world.emit("net failed", ev.why)
+	else
+		local m, from = ev.value, ev.id
+		if type(m) ~= "table" then return end
+		local k = m[1]
+		if k == "m" and type(m[2]) == "string" then
+			-- Players speak only for themselves, whatever a message claims.
+			local who = if net.isHost then from else m[4]
+			local to = m[5]
+			if net.isHost and to ~= 1 then m[4] = who E.netSend(to, from, m, true) end
+			if to == nil or to == net.me then for _, f in netHandlers[m[2]] or {} do guard(`net message "{m[2]}"`, f, m[3], who) end end
+		elseif k == "p" and type(m[2]) == "table" then
+			local fresh = {}
+			for _, q in m[2] do
+				local s = shared[q[1]]
+				if s and not s.mine and (not net.isHost or s.owner == from) and type(q[2]) == "vector" and type(q[3]) == "vector" then
+					table.insert(s.track, { now, q[2], q[3] })
+					if #s.track > 12 then table.remove(s.track, 1) end
+					table.insert(fresh, q)
+				end
+			end
+			if net.isHost and #fresh > 0 and #net.players > 1 then E.netSend(nil, from, { "p", fresh }, false) end
+		elseif k == "v" then
+			local s = shared[m[2]]
+			if s and type(m[3]) == "string" and table.find(s.sync or s.opts.sync or {}, m[3]) and (not net.isHost or s.owner == from) then
+				s.values[m[3]] = m[4] s.last[m[3]] = m[4] s.entity[m[3]] = m[4]
+				if net.isHost then E.netSend(nil, from, m, true) end
+				if s.entity.onSync then guard("onSync", s.entity.onSync, s.entity, m[3], m[4]) end
+			end
+		elseif net.isHost then return
+		elseif k == "s" then
+			if shared[m[2]] then return end
+			local s = setmetatable({ id = m[2], owner = m[3], prefab = m[4], opts = m[5] or {}, values = m[8] or {}, last = {} }, Shared)
+			s.sync = s.opts.sync or {}
+			local ok, err = pcall(net._make, s, m[6], m[7])
+			if not ok then fail(`net: cannot make "{m[4]}"`, err) return end
+			for key, v in s.values do s.entity[key] = v s.last[key] = v end
+			world.emit("net spawned", s.entity)
+		elseif k == "d" then local s = shared[m[2]] if s then shared[m[2]] = nil s.entity:destroy() end
+		elseif k == "go" then if world.scene() ~= m[2] then world.load(m[2]) end
+		end
+	end
+end
+-- Takes everybody to another scene.
+function net.load(scene) if net.isHost then for id in shared do shared[id] = nil end E.netSend(nil, nil, { "go", scene }, true) end world.load(scene) end
+local function netTick()
+	if not net.on then return end
+	for _, ev in E.netPoll() do netEvent(ev) end
+	if not net.on then return end
+	-- Others are shown a moment late, between two known places, which hides the gaps between packets.
+	for _, s in shared do
+		if s.mine then continue end
+		local l = s.track
+		if #l == 0 or not s.entity.alive then continue end
+		local t = now - net.DELAY
+		while #l > 2 and l[2][1] <= t do table.remove(l, 1) end
+		local a, b = l[1], l[2]
+		if b then
+			local k = clamp((t - a[1]) / math.max(b[1] - a[1], 1e-3), 0, 1.25)
+			s.entity.velocity = (b[2] - a[2]) / math.max(b[1] - a[1], 1e-3)
+			s.entity.pos = a[2] + (b[2] - a[2]) * k
+			s.entity.quat = quat(a[3]):slerp(quat(b[3]), math.min(k, 1))
+		else s.entity.pos = a[2] s.entity.quat = quat(a[3]) end
+	end
+	if now < netSendAt then return end
+	netSendAt = now + 1 / net.RATE
+	netInfo()
+	local list = {}
+	for id, s in shared do
+		if not s.entity.alive then shared[id] = nil if net.isHost then E.netSend(nil, nil, { "d", id }, true) end continue end
+		if s.mine then
+			local p, r = s.entity.pos, E.getRot(s.entity.id)
+			-- Things at rest are only repeated now and then.
+			if not s.sentPos or s.sentPos:dist(p) > 0.002 or s.sentRot:dist(r) > 0.05 or now - s.sentAt > 1 then s.sentPos, s.sentRot, s.sentAt = p, r, now table.insert(list, { id, p, r }) end
+		end
+		if s.mine or net.isHost then
+			for _, key in s.sync do local v = s.entity[key] if v ~= s.last[key] then s.last[key] = v s.values[key] = v E.netSend(nil, nil, { "v", id, key, v }, true) end end
+		end
+	end
+	for i = 1, #list, 24 do E.netSend(nil, nil, { "p", table.move(list, i, i + 23, 1, {}) }, false) end
+end
+
 ---------------------------------------------------------------- sequences and animators
 -- sequences/<name>.luau: camera shots, movements, clips, effects, sounds and words on one timeline.
 local seqKeys = set("length", "loop", "camera", "tracks", "events", "sounds", "fx", "text", "bars", "fade", "skip", "hold")
@@ -957,6 +1136,95 @@ function world.save(name, data) E.save(name, data) end
 function world.loadSave(name) return E.loadSave(name) end
 function world.timeScale(s) E.timeScale(s) end
 function world.screen() return E.screenSize() end
+
+---------------------------------------------------------------- weather
+-- world.weather("storm") or world.weather({ rain = 0.5, cover = 0.7, over = 20 }): clouds, rain or snow, wet or
+-- white ground, light, wind, sound and lightning change together over `over` seconds.
+local WEATHER = {
+	clear = { cover = 0.25 }, cloudy = { cover = 0.55 }, overcast = { cover = 0.85, storm = 0.35 }, fog = { cover = 0.7, storm = 0.2, fog = 0.03 },
+	drizzle = { rain = 0.25, cover = 0.75, storm = 0.4 }, rain = { rain = 0.65, cover = 0.88, storm = 0.7, fog = 0.003 }, storm = { rain = 1, cover = 0.97, storm = 1, lightning = 0.12, wind = vec3(5, 0, 2), fog = 0.006 },
+	snow = { snow = 0.5, cover = 0.85, storm = 0.2, fog = 0.004 }, blizzard = { snow = 1, cover = 0.97, storm = 0.4, wind = vec3(9, 0, 3), fog = 0.03 },
+}
+local weatherKeys = set("rain", "snow", "cover", "storm", "fog", "lightning", "wind", "over", "sound", "clouds", "wet", "lie")
+local sky
+world.weatherNow = nil
+function world.weather(what)
+	local t = what
+	if type(what) == "string" then t = WEATHER[what] if not t then local l = {} for k in WEATHER do table.insert(l, k) end table.sort(l) error(E.unknown("weather", what, l), 2) end end
+	if t == nil then return sky and sky.now end
+	check("world.weather", t, weatherKeys)
+	local first = sky == nil
+	if first then
+		local e = envNow
+		sky = { now = { rain = 0, snow = 0, cover = t.clouds == false and 0 or t.cover or 0.3, storm = 0, fog = 0, lightning = 0, wind = vec3(1.2, 0, 0.4) }, wet = 0, lie = 0, flash = 0, next = 0, base = { ambient = e.ambient or 0.8, fog = e.fog or 0 }, t = 0 }
+		if t.clouds ~= false then sky.clouds = true world.env({ clouds = 0 }) world.post("clouds") end
+		sky.painted = e.clouds
+	end
+	sky.sound = t.sound ~= false
+	sky.goal = { rain = t.rain or 0, snow = t.snow or 0, cover = t.cover or 0.3, storm = t.storm or 0, fog = t.fog or 0, lightning = t.lightning or 0, wind = t.wind or vec3(1.2, 0, 0.4) }
+	sky.over = math.max(t.over or 8, 0)
+	-- Weather that has always been so has left its traces already.
+	sky.wetGoal, sky.lieGoal = t.wet or math.min(sky.goal.rain * 1.6, 1), t.lie or math.min(sky.goal.snow * 1.8, 1)
+	if sky.over == 0 or first and t.over == nil then
+		for k, v in sky.goal do sky.now[k] = v end
+		sky.wet, sky.lie, sky.over = sky.wetGoal, sky.lieGoal, 0
+	end
+	sky.due = 0
+end
+local function skyTick(dt)
+	local s = sky
+	if not s then return end
+	local n, g = s.now, s.goal
+	s.t += dt
+	local k = if s.over <= 0 then 1 else math.min(dt / s.over * 3, 1)
+	for key, v in g do n[key] = n[key] + (v - n[key]) * k end
+	-- The ground gets wet fast and dries slowly; snow takes longer for both.
+	s.wet += clamp(s.wetGoal - s.wet, -dt / 90, dt / 12)
+	s.lie += clamp(s.lieGoal - s.lie, -dt / 60, dt / 40)
+	local cam = world.camera.pos
+	for name, amount in { rain = n.rain, snow = n.snow } do
+		local f = s[name]
+		if amount > 0.02 and (not f or f.wind:dist(n.wind) > 0.6) then
+			if f then f.fx:stop() end
+			f = { fx = world.fx(name, { pos = cam, uniforms = { wind = n.wind } }), wind = n.wind }
+			s[name] = f
+		elseif amount <= 0.02 and f then f.fx:stop() s[name] = nil f = nil end
+		-- It hangs where the camera will be, not where it has been.
+		if f then f.fx:rate(amount) f.fx:move(cam + (cam - (s.cam or cam)) * 12) end
+	end
+	s.cam = cam
+	if s.sound then
+		for name, v in { rain = n.rain, wind = clamp(n.wind:length() / 9 - 0.2, 0, 1) } do
+			local id = "loop_" .. name
+			if v > 0.03 then if not s[id] then s[id] = world.sound(name, { loop = true, volume = 0, fade = 1 }) end s[id]:volume(v * 0.8)
+			elseif s[id] then s[id]:stop(1) s[id] = nil end
+		end
+	end
+	if n.lightning > 0.01 then
+		if s.t > s.next then
+			if s.next > 0 then
+				s.flash = 1
+				local far = 200 + math.random() ^ 2 * 2500
+				if s.sound then world.after(far / 340, function() world.sound("thunder", { volume = clamp(500 / far, 0.12, 1), vary = 0.2 }) end) end
+				world.emit("lightning", far)
+			end
+			s.next = s.t + (0.35 + math.random() * 1.3) / n.lightning
+		end
+	end
+	if s.t < s.due then return end
+	s.due = s.t + (if s.flash > 0.02 then 0 else 0.1)
+	-- A flash flickers: bright, dark, bright, gone.
+	local lit = if s.flash > 0.02 then s.flash * (0.55 + 0.45 * math.sin(s.t * 70)) else 0
+	s.flash *= math.exp(-dt * 6)
+	local shade = clamp((n.cover - 0.55) * 2, 0, 1)
+	local e = { wet = s.wet * (1 - s.lie), snow = s.lie, rain = n.rain, overcast = shade, storm = n.storm, flash = lit * 1.4, ambient = s.base.ambient * (1 - shade * 0.3 * n.storm), fog = s.base.fog + n.fog }
+	local same = s.sent ~= nil
+	if same then for key, v in e do if math.abs(v - s.sent[key]) > 0.0015 * (if key == "fog" then 0.05 else 1) then same = false break end end end
+	if not same then
+		s.sent = e E.env(e)
+		if s.clouds then world.postSet("clouds", "cover", n.cover) world.postSet("clouds", "storm", n.storm) world.postSet("clouds", "sun_gain", 1 - n.storm * 0.75) world.postSet("clouds", "glow", lit) end
+	end
+end
 
 ---------------------------------------------------------------- sound
 local Sound = {}
@@ -1350,7 +1618,9 @@ local function tick(dt)
 		if x.t >= x.dur then x.dead = true if x.done then guard("tween done", x.done) end end
 	end
 	sweep(tweens)
+	netTick()
 	seaTick()
+	skyTick(dt)
 	animTick()
 	for _, s in table.clone(scripts) do
 		if s._dead or not s.update then continue end

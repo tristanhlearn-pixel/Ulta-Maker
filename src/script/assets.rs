@@ -251,6 +251,7 @@ pub fn material_spec(world: &mut World, what: &str, t: LuaTable) -> LuaResult<Ma
         size: o.f("size", 1.0)?,
         triplanar: o.flag("triplanar", false)?,
         own_space: match o.s("space")?.as_deref() { None | Some("world") => false, Some("object") => true, Some(k) => return err(unknown("space", k, ["world", "object"].into_iter())) },
+        weather: o.flag("weather", true)?,
         parallax: o.f("parallax", 0.0)?,
         untile: o.f("untile", 0.0)?,
         emissive: o.col("emissive", if maps.emissive.is_some() { Vec3::ONE } else { Vec3::ZERO })? * o.f("glow", 1.0)?,
@@ -670,7 +671,12 @@ pub fn build_model(world: &mut World, lua: &Lua, what: &str, def: LuaTable, para
         let scale = o.f("scale", 1.0)?;
         o.allow(&["build"]);
         let path = super::game_file(world, &f)?;
-        let im = crate::gltf_in::import(world, &path, &f, scale)?;
+        let kind = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let im = match kind.as_str() {
+            "fbx" | "obj" => crate::fbx_in::import(world, &path, &f, scale)?,
+            "glb" | "gltf" => crate::gltf_in::import(world, &path, &f, scale)?,
+            _ => return err(format!("{what}: a model file is .glb, .gltf, .fbx or .obj, not \"{f}\"")),
+        };
         let mut m = finish_model(world, what, im.nodes, &[], &o, im.skeleton, im.clips)?;
         m.clips.extend(clips);
         o.finish()?;

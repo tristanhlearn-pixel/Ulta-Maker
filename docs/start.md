@@ -8,7 +8,7 @@ games/mygame/
   scenes/main.luau     what is in the world
   prefabs/ scripts/    reusable entities and behaviours
   models/ materials/ textures/ anims/ animators/ fx/ sounds/ terrains/ post/ sequences/
-  files/               png, jpg, glb, wav, mp3, ogg
+  files/               png, jpg, glb, gltf, fbx, obj, wav, mp3, ogg
   lib/                 shared code, loaded with require("name")
 library/               the same folders, shared by all games
 ```
@@ -18,10 +18,12 @@ An id is the path without extension: `models/props/barrel.luau` is `"props/barre
 Units: metres, seconds, degrees, kilograms. Y is up, -Z is forward, X is right. Rotations are `vec3(pitch, yaw, roll)`; yaw 90 faces -X. Colours are `"#ff8800"`, a basic name, or linear `vec3(r, g, b)`.
 
 ## Work loop
-1. Write files. Any tool call picks up changes and restarts the scene.
+1. Write files, with your own file tools or the `files` tool, which also builds, checks and shows what you wrote. Any tool call picks up changes and restarts the scene.
 2. `look` at the asset alone, then in the scene. Fix what looks wrong.
 3. `play` with scripted input and `expect` checks for behaviour.
 4. `project check` before finishing: it builds every asset, used or not.
+
+Every state of the game is kept by itself: `project history` lists them, `project restore` brings one back, whole or one file. So try bold changes.
 
 If the user has the application open, pass `live: true` to `inspect`, `look` or `exec` to work in their window. `inspect` then starts with what they have selected and any changes they made by hand; write those into the files.
 
@@ -76,4 +78,4 @@ end }
 `./ultra export mygame windows mac linux` makes one `.exe`, one Mac application and one Linux file that need nothing installed; the user can also press Export in the application. The picture `icon.png` in the game folder becomes the icon (one is taken from the first scene if it is missing), `title` and `version` in `game.luau` the name and version.
 
 ## Where to read next
-`library` everything ready to use · `world` entities, scripts, time, events · `models` · `materials` · `textures` · `animation` · `effects` particles, trails, screen effects · `terrain` big worlds · `environment` sky, light, image look · `physics` · `controls` input and cameras · `audio` · `ui` · `ai` navigation · `performance`
+`library` everything ready to use · `world` entities, scripts, time, events · `models` · `materials` · `textures` · `animation` · `effects` particles, trails, screen effects · `terrain` big worlds · `environment` sky, light, image look · `physics` · `controls` input and cameras · `audio` · `ui` · `ai` navigation · `multiplayer` · `performance`

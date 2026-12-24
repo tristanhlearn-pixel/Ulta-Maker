@@ -259,6 +259,17 @@ pub fn shown(world: &World, root: Entity) -> Vec<(String, String, Option<(Vec3, 
     v
 }
 
+/// The connection to other players. It outlives scenes, so a game can change level together.
+#[derive(Resource)]
+pub struct Online(pub crate::net::Net);
+
+/// Players can only meet in the same version of the same game.
+fn game_key(w: &World) -> u64 {
+    let g = w.resource::<super::Game>();
+    let src = std::fs::read_to_string(g.dir.join("game.luau")).unwrap_or_default();
+    crate::gpu::hash((&g.name, src, env!("CARGO_PKG_VERSION")))
+}
+
 fn mat_of(world: &World, e: Entity) -> Option<Mat> {
     world.get::<MeshMaterial3d<SolidMat>>(e).map(|m| Mat::Solid(m.0.clone())).or_else(|| world.get::<MeshMaterial3d<WarpMat>>(e).map(|m| Mat::Warp(m.0.clone())))
 }
@@ -502,7 +513,7 @@ pub fn set_env(world: &mut World, t: LuaTable) -> LuaResult<()> {
     }
     macro_rules! num { ($($k:literal => $f:ident),*) => { $( if let Some(v) = o.get::<f32>($k)? { e.$f = v; } )* }; }
     macro_rules! col { ($($k:literal => $f:ident),*) => { $( if let Some(v) = o.get::<Col>($k)? { e.$f = v.0.truncate(); } )* }; }
-    num!("clouds" => cloud_cover, "cloudScale" => cloud_scale, "stars" => stars, "sunElevation" => sun_elevation, "sunAzimuth" => sun_azimuth, "sun" => sun_intensity, "sunSoftness" => sun_soft, "shadowDistance" => shadow_distance,
+    num!("overcast" => overcast, "storm" => storm, "flash" => flash, "wet" => wet, "snow" => snow, "rain" => rain, "clouds" => cloud_cover, "cloudScale" => cloud_scale, "stars" => stars, "sunElevation" => sun_elevation, "sunAzimuth" => sun_azimuth, "sun" => sun_intensity, "sunSoftness" => sun_soft, "shadowDistance" => shadow_distance,
         "ambient" => ambient, "ambientFlat" => ambient_flat, "fog" => fog_density, "fogSun" => fog_sun, "volumetric" => volumetric, "exposure" => exposure, "contrast" => contrast, "saturation" => saturation, "temperature" => temperature, "tint" => tint,
         "bloom" => bloom, "bloomThreshold" => bloom_threshold, "ao" => ao, "aoRadius" => ao_radius, "motionBlur" => motion_blur, "vignette" => vignette, "chroma" => chroma, "distortion" => distortion, "sharpen" => sharpen, "grain" => grain);
     col!("top" => top, "horizon" => horizon, "ground" => ground, "cloudColor" => cloud_color, "sunColor" => sun_color, "ambientColor" => ambient_color, "lift" => lift, "gain" => gain);
@@ -864,6 +875,43 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         let f = SpatialQueryFilter::from_mask(mask(w, m)?);
         w.resource_scope(|w, mut q: Mut<Queries>| Ok(q.space.get(w).map_err(LuaError::external)?.shape_intersections(&Collider::sphere(r), p.0, Quat::IDENTITY, &f).into_iter().map(id).collect::<Vec<_>>()))
     }));
+    // Multiplayer
+    f!("netHost", |_, (port, most, name): (u16, usize, String)| with(|w| {
+        let n = crate::net::Net::host(port, most.clamp(2, 64), &name, game_key(w)).map_err(LuaError::runtime)?;
+        let p = n.port();
+        w.insert_resource(Online(n));
+        Ok(p)
+    }));
+    f!("netJoin", |_, (addr, name): (String, String)| with(|w| { let n = crate::net::Net::join(&addr, &name, game_key(w)).map_err(LuaError::runtime)?; w.insert_resource(Online(n)); Ok(()) }));
+    f!("netLeave", |_, ()| with(|w| { w.remove_resource::<Online>(); Ok(()) }));
+    f!("netInfo", |lua, ()| with(|w| {
+        let Some(n) = w.get_resource::<Online>() else { return Ok(None) };
+        let t = lua.create_table()?;
+        t.set("me", n.0.me)?;
+        t.set("host", n.0.host)?;
+        let l = lua.create_table()?;
+        for (id, name, ping) in n.0.players() { let p = lua.create_table()?; p.set("id", id)?; p.set("name", name)?; p.set("ping", ping)?; l.push(p)?; }
+        t.set("players", l)?;
+        Ok(Some(t))
+    }));
+    f!("netSend", |_, (to, but, v, sure): (Option<u16>, Option<u16>, LuaValue, bool)| with(|w| { let mut b = Vec::new(); crate::net::pack(&v, &mut b, 0)?; if let Some(mut n) = w.get_resource_mut::<Online>() { n.0.send(to, but, &b, sure); } Ok(()) }));
+    f!("netPoll", |lua, ()| with(|w| {
+        let l = lua.create_table()?;
+        let Some(mut n) = w.get_resource_mut::<Online>() else { return Ok(l) };
+        for e in n.0.poll() {
+            let t = lua.create_table()?;
+            use crate::net::Event::*;
+            match e {
+                Joined(id, name) => { t.set("kind", "joined")?; t.set("id", id)?; t.set("name", name)?; }
+                Left(id, name) => { t.set("kind", "left")?; t.set("id", id)?; t.set("name", name)?; }
+                Failed(why) => { t.set("kind", "failed")?; t.set("why", why)?; }
+                // What a stranger sends may be anything; only what can be read is passed on.
+                Message(id, b) => { let Ok(v) = crate::net::unpack(lua, &mut &b[..], 0) else { continue }; t.set("kind", "message")?; t.set("id", id)?; t.set("value", v)?; }
+            }
+            l.push(t)?;
+        }
+        Ok(l)
+    }));
     // Vehicles
     f!("vehicle", |_, (i, t): (f64, LuaTable)| with(|w| {
         let e = ent(w, i)?;
@@ -1132,9 +1180,11 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     f!("post", |_, (name, t): (String, Option<LuaTable>)| with(|w| {
         let Some(t) = t else { w.resource_mut::<crate::post::Effects>().list.retain(|e| e.name != name); return Ok(()) };
         let what = format!("effect \"{name}\"");
+        let t = super::with_base(w, "post", &what, t)?;
         let o = Opts::new(Some(t), what.as_str());
         let hdr = match o.s("stage")?.as_deref() { None | Some("final") => false, Some("light") => true, Some(k) => return err(unknown(&format!("{what} stage"), k, ["final", "light"].into_iter())) };
         let (code, functions, order) = (o.text("code")?, o.text("functions")?, o.f("order", 0.0)?);
+        let scale = o.f("scale", 1.0)?.clamp(0.1, 1.0);
         let u = uniforms(o.get("uniforms")?, &what, 16)?;
         let mut tex = Vec::new();
         if let Some(t) = o.get::<LuaTable>("textures")? {
@@ -1142,7 +1192,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             if tex.len() > crate::post::MAX_TEXTURES { return err(format!("{what}: at most {} textures", crate::post::MAX_TEXTURES)); }
         }
         o.finish()?;
-        crate::post::set(w, &name, hdr, order, &code, &functions, u, tex).map_err(|e| LuaError::runtime(format!("{what}: shader error in {e}")))
+        crate::post::set(w, &name, hdr, order, scale, &code, &functions, u, tex).map_err(|e| LuaError::runtime(format!("{what}: shader error in {e}")))
     }));
     f!("postSet", |lua, (name, k, v): (String, String, LuaValue)| with(|w| {
         let v = uniform(&v, lua)?.0;

@@ -204,6 +204,8 @@ pub struct MatSpec {
     pub triplanar: bool,
     /// Patterns belong to the object and move with it, instead of lying in the world.
     pub own_space: bool,
+    /// Gets wet and snowed on.
+    pub weather: bool,
     pub parallax: f32,
     pub untile: f32,
     pub emissive: Vec3,
@@ -239,7 +241,7 @@ pub struct MatSpec {
 impl Default for MatSpec {
     fn default() -> Self {
         MatSpec {
-            color: Vec4::ONE, rough: 0.7, metal: 0.0, normal: 1.0, ao: 1.0, size: 1.0, triplanar: false, own_space: false, parallax: 0.0, untile: 0.0, emissive: Vec3::ZERO, wind: 0.0,
+            color: Vec4::ONE, rough: 0.7, metal: 0.0, normal: 1.0, ao: 1.0, size: 1.0, triplanar: false, own_space: false, weather: true, parallax: 0.0, untile: 0.0, emissive: Vec3::ZERO, wind: 0.0,
             unlit: false, blend: Blend::Opaque, double_sided: false, cull: Some(Face::Back), reflectance: 0.5, clearcoat: 0.0, clearcoat_rough: 0.1, transmission: 0.0,
             thickness: 0.0, ior: 1.5, absorb: None, subsurface: 0.0, anisotropy: 0.0, anisotropy_angle: 0.0, depth_bias: 0.0, fog: true, maps: TexSet::default(), average: Vec3::ONE, textures: vec![], uniforms: vec![],
             vertex: String::new(), surface: String::new(), light: String::new(), functions: String::new(),
@@ -272,7 +274,7 @@ impl MatSpec {
             surf: vec4(self.rough, self.metal, self.normal, self.ao),
             map: vec4(self.size, self.triplanar as u32 as f32, self.parallax, self.untile),
             emissive: self.emissive.extend(self.wind),
-            flags: uvec4(flags, self.unlit as u32, self.own_space as u32, std),
+            flags: uvec4(flags, self.unlit as u32 | (!self.weather || self.unlit || self.transmission > 0.0 || !matches!(self.blend, Blend::Opaque | Blend::Clip)) as u32 * 2, self.own_space as u32, std),
             absorb: self.absorb.map_or(Vec4::ONE, |a| a.0.extend(a.1)),
             more: vec4(self.ior, self.anisotropy, turn.x, turn.y),
             user,

@@ -12,6 +12,7 @@ Particles simulated on the GPU, ribbons, and full-screen effects.
 | `shape` | `{type="point" "sphere" "disc" "cone" "ring" "box" "line", radius, size, thickness, length, surface}`; particles leave along up (+Y) or outward |
 | `spread`, `gravity`, `drag`, `inherit` | cone half-angle; pull down or a vector; air resistance; share of the emitter's velocity |
 | `turbulence`, `attract`, `collide`, `bounce` | `{strength, scale, speed}`; `{to, strength}`; bounce off visible surfaces |
+| `shelter` | `true`: within 16 m of the camera nothing passes through what stands on top, so rain stays off indoor floors. Code can ask `roof_at(p.pos)` for the height there |
 | `color`, `alpha`, `scale` | over life: one value, `{a, b, c}` or `{{time, value}}` |
 | `sprite` | `soft disc ring spark smoke flame star none`; or `texture` with `sheet = {cols, rows, cycles, randomStart}` |
 | `blend`, `glow`, `lit`, `soft` | `alpha add multiply premultiplied`; brightness; shaded by lights (smoke); fade near surfaces in metres |
@@ -65,4 +66,4 @@ world.post("scan", { stage = "final", uniforms = { amount = 0.2 }, code = [[ col
 world.postSet("scan", "amount", 0.05)
 world.post("scan", nil)
 ```
-Code edits `color`; it reads `uv px size texel time`, `scene(uv)`, `depth_at(uv)` in metres, `world_at(uv)`, `normal_at(uv)`, `project(worldPos)`. `stage = "light"` runs before tone mapping. `order` sorts several. Files in `post/` load by name: `world.post("noir")`. The library has `ink sketch halftone noir vhs crt pixel night_vision thermal sonar underwater heat damage speed glitch`. Preview with `look` asset `post/ink`.
+Code edits `color`; it reads `uv px size texel time`, `scene(uv)`, `depth_at(uv)` in metres, `world_at(uv)`, `normal_at(uv)`, `project(worldPos)`. `stage = "light"` runs before tone mapping and also knows `sun_dir` and `sun_light`. For costly things such as fog or clouds, `scale = 0.5` draws on a picture of half the size that is laid over the image afterwards: such code starts with nothing and sets `color` (already multiplied by its cover) and `alpha`. `order` sorts several. Files in `post/` load by name: `world.post("noir")`. The library has `clouds ink sketch halftone noir vhs crt pixel night_vision thermal sonar underwater heat damage speed glitch`. Preview with `look` asset `post/ink`.

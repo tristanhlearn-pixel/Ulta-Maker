@@ -260,7 +260,9 @@ pub fn parse(w: &mut World, lua: &Lua, what: &str, t: LuaTable) -> LuaResult<Arc
     users.iter().enumerate().for_each(|(i, u)| user[i] = u.1);
     let decl = |base: &str| -> String { users.iter().enumerate().map(|(i, u)| format!("    let {} = {base}.user[{i}]{};\n", u.0, swizzle(u.2))).collect() };
     let functions = crate::gpu::own("functions", &o.text("functions")?);
-    let sim_src = include_str!("shaders/fx_sim.wgsl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &functions).replace("//@UNIFORMS", &decl("E")).replace("//@INIT", &crate::gpu::own("init", &o.text("init")?)).replace("//@UPDATE", &crate::gpu::own("update", &o.text("update")?));
+    let shelter = o.flag("shelter", false)?;
+    let (roof, roof_at) = if shelter { ("    roof_from: vec4<f32>, roof: array<vec4<f32>, 256>,", "/// Height of the highest thing at a place, or far below where nothing is known.\nfn roof_at(p: vec3<f32>) -> f32 { let q = vec2<i32>(floor(p.xz - E.roof_from.xy)); if any(q < vec2<i32>(0)) || any(q > vec2<i32>(31)) { return -1e9; } let i = q.y * 32 + q.x; return E.roof[i / 4][i % 4]; }") } else { ("", "fn roof_at(p: vec3<f32>) -> f32 { return -1e9; }") };
+    let sim_src = include_str!("shaders/fx_sim.wgsl").replace("//@ROOF_AT", roof_at).replace("//@ROOF", roof).replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &functions).replace("//@UNIFORMS", &decl("E")).replace("//@INIT", &crate::gpu::own("init", &o.text("init")?)).replace("//@UPDATE", &crate::gpu::own("update", &o.text("update")?));
     crate::gpu::validate(&sim_src).map_err(|e| LuaError::runtime(format!("{what}: shader error in {e}")))?;
     let draw_src = include_str!("shaders/fx_draw.wesl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &functions).replace("//@UNIFORMS", &decl("L")).replace("//@LOOK", &o.text("look")?);
     let look_code = o.text("look")?;
@@ -301,7 +303,7 @@ pub fn parse(w: &mut World, lua: &Lua, what: &str, t: LuaTable) -> LuaResult<Arc
     let def = Def {
         name: what.into(), max, rate, bursts, duration, looped, delay: o.f("delay", 0.0)?, life, speed: pair(o.get("speed")?, vec2(0.0, 0.0), what)?, size: pair(o.get("size")?, vec2(0.2, 0.2), what)?,
         spin: { let s = pair(o.get("spin")?, Vec2::ZERO, what)?; vec2(s.x.to_radians(), s.y.to_radians()) }, spread: spread.to_radians(), shape, shape_a: a, drag: o.f("drag", 0.0)?, bounce: o.f("bounce", 0.4)?, inherit: o.f("inherit", 0.0)?, gravity: g, turb, attract,
-        flags: local as u32 | (collide as u32) << 1 | (random_rot as u32) << 2, user, users: users.iter().map(|u| u.0.clone()).collect(),
+        flags: local as u32 | (collide as u32) << 1 | (random_rot as u32) << 2 | (shelter as u32) << 3, user, users: users.iter().map(|u| u.0.clone()).collect(),
         sim: w.resource_mut::<Assets<Shader>>().add(Shader::from_wgsl(sim_src, format!("ultra/fx_sim_{}.wgsl", crate::gpu::hash(what)))), look, alpha, draw: 0, tex,
         mesh: match &solid { Some(g) => w.resource_mut::<Assets<Mesh>>().add(particle_mesh(max, Some(g))), None => { let n = max.next_power_of_two(); match w.resource::<Cache>().quads.get(&n) { Some(h) => h.clone(), None => { let h = w.resource_mut::<Assets<Mesh>>().add(particle_mesh(n, None)); w.resource_mut::<Cache>().quads.insert(n, h.clone()); h } } } },
     };
@@ -391,6 +393,44 @@ struct Job {
 
 #[derive(Resource, Default)]
 struct Jobs(Vec<Job>);
+
+/// Heights of whatever is highest around the camera, a metre apart, so rain does not fall through roofs.
+#[derive(Resource, Clone, bevy::render::extract_resource::ExtractResource)]
+#[extract_app(RenderApp)]
+struct Roof {
+    at: IVec2,
+    high: Vec<f32>,
+    next: usize,
+}
+const UNKNOWN: f32 = 1e9;
+const OPEN: f32 = -1e9;
+
+impl Default for Roof {
+    fn default() -> Self {
+        Roof { at: IVec2::ZERO, high: vec![UNKNOWN; 1024], next: 0 }
+    }
+}
+
+fn roofs(mut r: ResMut<Roof>, q: Query<&Emitter>, cam: Query<&GlobalTransform, With<MainCamera>>, space: avian3d::prelude::SpatialQuery) {
+    if !q.iter().any(|e| e.def.flags & 8 != 0) { return; }
+    let Ok(c) = cam.single() else { return };
+    let p = c.translation();
+    let at = ivec2(p.x.floor() as i32 - 16, p.z.floor() as i32 - 16);
+    if at != r.at {
+        let (old, d) = (r.high.clone(), at - r.at);
+        for i in 0..1024 { let q = ivec2(i % 32, i / 32) + d; r.high[i as usize] = if q.cmpge(IVec2::ZERO).all() && q.cmplt(IVec2::splat(32)).all() { old[(q.y * 32 + q.x) as usize] } else { UNKNOWN }; }
+        r.at = at;
+    }
+    let filter = avian3d::prelude::SpatialQueryFilter::default();
+    // New places first, then all of them again in turn, for doors that open and lifts that move.
+    let again = r.next;
+    r.next = (r.next + 32) % 1024;
+    for i in 0..1024 {
+        if r.high[i] != UNKNOWN && !(again..again + 32).contains(&i) { continue; }
+        let from = vec3((at.x + i as i32 % 32) as f32 + 0.5, p.y + 60.0, (at.y + i as i32 / 32) as f32 + 0.5);
+        r.high[i] = space.cast_ray(from, Dir3::NEG_Y, 200.0, true, &filter).map_or(OPEN, |h| from.y - h.distance);
+    }
+}
 #[derive(Resource, Default)]
 struct Sims(Mutex<Done>);
 #[derive(Default)]
@@ -400,7 +440,7 @@ struct Done {
 }
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Cache>().add_plugins(MaterialPlugin::<FxMat>::default()).add_systems(PostUpdate, (advance, ribbons).after(bevy::transform::TransformSystems::Propagate));
+    app.init_resource::<Cache>().init_resource::<Roof>().add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<Roof>::default()).add_systems(PostUpdate, roofs.after(bevy::transform::TransformSystems::Propagate)).add_plugins(MaterialPlugin::<FxMat>::default()).add_systems(PostUpdate, (advance, ribbons).after(bevy::transform::TransformSystems::Propagate));
     let Some(r) = app.get_sub_app_mut(RenderApp) else { return };
     r.init_resource::<Jobs>().init_resource::<Sims>().add_systems(ExtractSchedule, extract).add_systems(Core3d, simulate.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass));
 }
@@ -415,7 +455,7 @@ fn sim_layout() -> BindGroupLayoutDescriptor {
     BindGroupLayoutDescriptor::new("ultra_fx", &BindGroupLayoutEntries::sequential(ShaderStages::COMPUTE, (uniform_buffer_sized(false, None), storage_buffer_sized(false, None), texture_depth_2d())))
 }
 
-fn simulate(view: ViewQuery<(&ExtractedView, Option<&ViewPrepassTextures>)>, jobs: Res<Jobs>, sims: Res<Sims>, cache: Res<PipelineCache>, device: Res<RenderDevice>, buffers: Res<RenderAssets<GpuShaderBuffer>>, mut blank: Local<Option<TextureView>>, mut ctx: RenderContext) {
+fn simulate(view: ViewQuery<(&ExtractedView, Option<&ViewPrepassTextures>)>, jobs: Res<Jobs>, sims: Res<Sims>, roof: Res<Roof>, cache: Res<PipelineCache>, device: Res<RenderDevice>, buffers: Res<RenderAssets<GpuShaderBuffer>>, mut blank: Local<Option<TextureView>>, mut ctx: RenderContext) {
     if jobs.0.is_empty() {
         return;
     }
@@ -467,6 +507,7 @@ fn simulate(view: ViewQuery<(&ExtractedView, Option<&ViewPrepassTextures>)>, job
             f(&clip.to_cols_array());
             f(&clip.inverse().to_cols_array());
             j.user.iter().for_each(|v| f(&v.to_array()));
+            if d.flags & 8 != 0 { f(&[roof.at.x as f32, roof.at.y as f32, 0.0, 0.0]); f(&roof.high); }
             born = want;
             let ub = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("ultra_fx"), contents: bytemuck::cast_slice(&u), usage: BufferUsages::UNIFORM });
             let group = device.create_bind_group("ultra_fx", &cache.get_bind_group_layout(&sim_layout()), &BindGroupEntries::sequential((ub.as_entire_binding(), buf.buffer.as_entire_binding(), depth)));

@@ -60,6 +60,15 @@ pub struct Env {
     pub ambient_color: Vec3,
     pub ambient_flat: f32,
     pub fog_density: f32,
+    /// Weather on every surface, 0 to 1: water on it, snow on it, drops falling into the puddles.
+    /// How much of the sky heavy clouds cover, 0 to 1, and how dark they are. Dims the sun and greys the sky.
+    pub overcast: f32,
+    pub storm: f32,
+    /// A lightning flash, coming from where the sun is. Too short for live light to take part.
+    pub flash: f32,
+    pub wet: f32,
+    pub snow: f32,
+    pub rain: f32,
     pub fog_color: Option<Vec3>,
     pub fog_sun: f32,
     pub volumetric: f32,
@@ -113,12 +122,31 @@ impl Default for Env {
             sun_elevation: 45.0, sun_azimuth: 35.0, sun_color: vec3(1.0, 0.95, 0.87), sun_intensity: 1.0, sun_shadows: true, sun_soft: 0.0, shadow_distance: 150.0, shadow_cascades: 4, shadow_size: 2048,
             ambient: 0.8, ambient_color: Vec3::ONE, ambient_flat: 0.0, fog_density: 0.0, fog_color: None, fog_sun: 0.6, volumetric: 0.0, volumetric_steps: 48, shafts: false, exposure: 0.0, auto_exposure: None,
             tonemap: Tonemapping::AcesFitted, contrast: 1.12, saturation: 1.08, temperature: 0.0, tint: 0.0, lift: Vec3::ZERO, gain: Vec3::ONE, grain: 0.0,
-            bloom: 0.12, bloom_threshold: 0.0, ao: 1.0, ao_radius: 0.6, ssr: false, contact_shadows: true, gi: true, gi_cell: 1.0, gi_boost: 1.0, dof: None, motion_blur: 0.0, vignette: 0.0, chroma: 0.0, distortion: 0.0, sharpen: 0.0, aa: Aa::Taa,
+            overcast: 0.0, storm: 0.0, flash: 0.0, wet: 0.0, snow: 0.0, rain: 0.0, bloom: 0.12, bloom_threshold: 0.0, ao: 1.0, ao_radius: 0.6, ssr: false, contact_shadows: true, gi: true, gi_cell: 1.0, gi_boost: 1.0, dof: None, motion_blur: 0.0, vignette: 0.0, chroma: 0.0, distortion: 0.0, sharpen: 0.0, aa: Aa::Taa,
         }
     }
 }
 
 impl Env {
+    /// The sun's strength below the clouds. The painted sky takes it in few `steps`, as it is made anew for each.
+    pub fn sunlight(&self, steps: f32) -> f32 {
+        let step = |x: f32| (x.clamp(0.0, 1.0) * steps).round() / steps;
+        self.sun_intensity * (1.0 - step(self.overcast) * (0.72 + 0.22 * step(self.storm)))
+    }
+    /// With the colours the sky has below them.
+    pub fn under_clouds(&self) -> Env {
+        let step = |x: f32| (x.clamp(0.0, 1.0) * 8.0).round() / 8.0;
+        let (k, dark) = (step(self.overcast) * 0.85, 1.0 - step(self.storm) * 0.3);
+        let mut e = self.clone();
+        if k == 0.0 { return e; }
+        let light = |c: Vec3| c.dot(vec3(0.2126, 0.7152, 0.0722));
+        // All of it takes on the light of the horizon, a little bluish.
+        let grey = vec3(0.93, 0.98, 1.05) * (light(self.top) * 0.4 + light(self.horizon) * 0.6) * dark;
+        e.top = self.top.lerp(grey * 0.85, k);
+        e.horizon = self.horizon.lerp(grey, k);
+        e.fog_color = self.fog_color.map(|c| c.lerp(grey.normalize_or_zero() * c.length() * dark, k));
+        e
+    }
     /// Unit vector from the ground toward the sun.
     pub fn sun_dir(&self) -> Vec3 {
         let (e, a) = (self.sun_elevation.to_radians(), self.sun_azimuth.to_radians());
@@ -156,7 +184,7 @@ fn sky_raw(world: &mut World, e: &Env, n: u32) -> Result<Vec<u8>, String> {
     let src = include_str!("shaders/sky.wgsl").replace("//@NOISE", NOISE).replace("//@FUNCTIONS", &e.sky_functions).replace("//@UNIFORMS", &user).replace("//@CODE", &e.sky_code);
     let mut k: Vec<[f32; 4]> = vec![
         e.sun_dir().extend(0.0).to_array(),
-        (e.sun_color * e.sun_intensity).extend(1.0).to_array(),
+        (e.sun_color * e.sunlight(8.0)).extend(1.0).to_array(),
         e.top.extend(1.0).to_array(),
         e.horizon.extend(1.0).to_array(),
         e.ground.extend(1.0).to_array(),
@@ -238,7 +266,7 @@ fn apply(world: &mut World) {
     let (e, fast) = {
         let mut s = world.resource_mut::<EnvState>();
         s.dirty = false;
-        (at_quality(s.env.clone(), s.quality), s.fast)
+        (at_quality(s.env.under_clouds(), s.quality), s.fast)
     };
     let Ok(cam) = world.query_filtered::<Entity, With<MainCamera>>().single(world) else { return };
     let sun = match world.query_filtered::<Entity, With<Sun>>().iter(world).next() {
@@ -251,7 +279,7 @@ fn apply(world: &mut World) {
     s.insert((
         DirectionalLight {
             color: Color::linear_rgb(e.sun_color.x, e.sun_color.y, e.sun_color.z),
-            illuminance: SUN_LUX * e.sun_intensity * if e.sky == SkyKind::Atmosphere { 1.0 } else { smooth(-0.05, 0.05, dir.y) },
+            illuminance: SUN_LUX * (e.sunlight(255.0) + e.flash) * if e.sky == SkyKind::Atmosphere { 1.0 } else { smooth(-0.05, 0.05, dir.y) },
             shadow_maps_enabled: e.sun_shadows,
             contact_shadows_enabled: e.contact_shadows && !fast,
             soft_shadow_size: (e.sun_soft > 0.0).then_some(e.sun_soft),
@@ -265,7 +293,7 @@ fn apply(world: &mut World) {
     world.insert_resource(bevy::light::DirectionalLightShadowMap { size: e.shadow_size.clamp(256, 8192).next_power_of_two() as usize });
 
     // Sky
-    let key = gpu::hash(format!("{:?}", (&e.sky, e.top, e.horizon, e.ground, &e.sky_code, &e.sky_functions, &e.sky_uniforms, e.sky_size, (e.cloud_cover, e.cloud_scale, e.cloud_offset, e.cloud_color, e.stars), dir, e.sun_color, e.sun_intensity)));
+    let key = gpu::hash(format!("{:?}", (&e.sky, e.top, e.horizon, e.ground, &e.sky_code, &e.sky_functions, &e.sky_uniforms, e.sky_size, (e.cloud_cover, e.cloud_scale, e.cloud_offset, e.cloud_color, e.stars), dir, e.sun_color, e.sunlight(8.0))));
     let changed = world.resource::<EnvState>().sky_key != key || new_cam;
     world.resource_mut::<EnvState>().sky_key = key;
     if changed {
@@ -300,7 +328,10 @@ fn apply(world: &mut World) {
         if let Some(mut g) = c.get_mut::<EnvironmentMapLight>() { g.intensity = white() * e.ambient; }
         if let Some(mut g) = c.get_mut::<AtmosphereEnvironmentMapLight>() { g.intensity = e.ambient; }
     }
-    world.insert_resource(GlobalAmbientLight { color: Color::linear_rgb(e.ambient_color.x, e.ambient_color.y, e.ambient_color.z), brightness: e.ambient_flat * white(), affects_lightmapped_meshes: true });
+    // The alpha of the ambient light is used by nobody, and every material gets it: it carries the weather.
+    let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round();
+    let flat = e.ambient_color * e.ambient_flat * white();
+    world.insert_resource(GlobalAmbientLight { color: Color::linear_rgba(flat.x, flat.y, flat.z, byte(e.wet) * 65536.0 + byte(e.snow) * 256.0 + byte(e.rain)), brightness: 1.0, affects_lightmapped_meshes: true });
 
     // Volumetric fog fills a box that follows the camera.
     let vols: Vec<Entity> = world.query_filtered::<Entity, (With<FogVolume>, With<FollowCamera>)>().iter(world).collect();
@@ -351,7 +382,7 @@ fn apply(world: &mut World) {
     let mut c = world.entity_mut(cam);
     if e.fog_density > 0.0 {
         let f = e.fog_color.unwrap_or(e.horizon);
-        let sun = e.sun_color * e.fog_sun * e.sun_intensity;
+        let sun = e.sun_color * e.fog_sun * e.sunlight(255.0);
         c.insert(DistanceFog { color: Color::linear_rgb(f.x, f.y, f.z), directional_light_color: Color::linear_rgb(sun.x, sun.y, sun.z), directional_light_exponent: 18.0, falloff: FogFalloff::ExponentialSquared { density: e.fog_density } });
     } else {
         c.remove::<DistanceFog>();
@@ -366,7 +397,7 @@ fn grade(world: &mut World, e: &Env) {
         fx.list.retain(|x| x.name != "grade");
     } else if let Some(g) = fx.list.iter_mut().find(|x| x.name == "grade") {
         g.uniforms = u;
-    } else if let Err(m) = crate::post::set(world, "grade", false, 1000.0, crate::post::GRADE, "", u, vec![]) {
+    } else if let Err(m) = crate::post::set(world, "grade", false, 1000.0, 1.0, crate::post::GRADE, "", u, vec![]) {
         error!("grade: {m}");
     }
 }
