@@ -11,6 +11,7 @@ mod link;
 mod logic;
 mod modeler;
 mod panels;
+mod shop;
 mod theme;
 mod worker;
 
@@ -115,6 +116,7 @@ pub struct Studio {
     redo: Vec<Edits>,
     tried: Vec<Tried>,
     logic: logic::Logic,
+    shop: shop::Shop,
     /// What the scene calls its objects: crate#3.
     names: HashMap<Entity, String>,
     named: Option<Instant>,
@@ -261,7 +263,7 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
     ];
     app.insert_resource(Studio {
         root: root.into(), page: Page::Hub, games: hub::cards(root), game: None, scene, scenes: vec![], playing: false, fly: true, tucked: vec![], before_play: None, selected: None, before: None, about: Value::Null, filter: String::new(), bottom: Bottom::Assets, show_ui: true,
-        code: String::new(), history: vec![], back: 0, log: vec![], unread: 0, edits: Edits::default(), saved: Edits::default(), undo: vec![], redo: vec![], tried: vec![], logic: Default::default(), names: HashMap::new(), named: None, keeping: false, env,
+        code: String::new(), history: vec![], back: 0, log: vec![], unread: 0, edits: Edits::default(), saved: Edits::default(), undo: vec![], redo: vec![], tried: vec![], logic: Default::default(), shop: Default::default(), names: HashMap::new(), named: None, keeping: false, env,
         assets: Default::default(), tabs: vec![], tab: 0, thumbs: HashMap::new(), old_thumbs: HashMap::new(), worker: worker::Worker::new(root), assistant: assistant::Assistant::new(), modeler: None, connect: hub::Connect::new(root), exporting: None, new_game: None, new_asset: None, leave: None, toast: None,
         over_view: false, dragging: false, quit: false, pivot_dist: 10.0, fly_speed: 8.0, frame: None, view: egui::Rect::NOTHING, blocked: false, typing: false, held: false, picture: None, next: None, newest: None, checked: Instant::now(), frame_ms: 16.0, styled: false,
     });
@@ -320,7 +322,8 @@ fn draw(world: &mut World, params: &mut bevy::ecs::system::SystemState<EguiConte
         }
         hub::dialogs(s, &ctx, &mut acts);
         hub::connecting(s, &ctx);
-        s.blocked = s.keeping || s.connect.open || s.exporting.is_some() || s.new_game.is_some() || s.new_asset.is_some() || s.leave.is_some() || egui::Popup::is_any_open(&ctx);
+        shop::ui(s, &ctx);
+        s.blocked = s.keeping || s.shop.open || s.connect.open || s.exporting.is_some() || s.new_game.is_some() || s.new_asset.is_some() || s.leave.is_some() || egui::Popup::is_any_open(&ctx);
         s.typing = ctx.egui_wants_keyboard_input();
     });
     for a in acts { act(world, a); }

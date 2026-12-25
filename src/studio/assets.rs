@@ -232,6 +232,7 @@ pub fn browser(s: &mut Studio, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let k = KINDS[s.assets.kind.saturating_sub(1)];
+            if ui.button("Free assets").on_hover_text("Find free models, surfaces and skies online").clicked() { s.shop.open = true; }
             if ui.button("+ New").clicked() { s.new_asset = Some(super::NewAsset { kind: k.0, name: String::new(), error: String::new() }); }
         });
     });

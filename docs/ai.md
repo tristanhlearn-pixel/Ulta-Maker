@@ -13,29 +13,40 @@ end)
 ```
 A moving agent: `local agent = grid:agent({ avoid = "enemy", arrive = 1.5 })`, then each frame `local dir = agent:step(e, goal, dt)` returns a direction for `e:walk(dir * speed)`; `agent:arrived(e)`.
 
-## Behaviour
-Write states as functions in a script. Sight is a distance check, a facing check and a ray:
-```lua file=scripts/guard_doc.luau
+## Brains
+`brains/<name>.luau` is behaviour as states with rules between them. Give one with `brain = "name"` in `spawn`, or `e:brain("name", params)`. Every decision is recorded with its reason, so `inspect {logic: true}`, `look {names: true}` and the editor's *Logic* page show what everybody is doing and why: look there first when somebody "just stands there".
+```lua file=brains/guard_doc.luau
 return {
-	params = { speed = 2.5, sight = 18, view = 60 },
-	start = function(self) self.state = "patrol" self.agent = world.grid and world.grid:agent({ avoid = "enemy" }) end,
-	sees = function(self, t)
-		local e = self.entity
-		local eye = e.pos + vec3(0, 1.6, 0)
-		local d = t.pos + vec3(0, 1.2, 0) - eye
-		if d:length() > self.sight or e.forward:angle(d) > self.view then return false end
-		local h = world.ray(eye, d, d:length(), { ignore = e })
-		return h == nil or h.entity == t
-	end,
-	update = function(self, dt)
-		local e, p = self.entity, world.all("player")[1]
-		if not p or not self.agent then return end
-		if self:sees(p) then self.state, self.last = "chase", p.pos elseif self.state == "chase" and self.agent:arrived(e) then self.state = "patrol" end
-		if self.state == "patrol" and (not self.goal or self.agent:arrived(e)) then self.goal = world.grid:random(e.pos, 12) end
-		local dir = self.agent:step(e, if self.state == "chase" then self.last else self.goal or e.pos, dt)
-		e:walk(dir * self.speed * (if self.state == "chase" then 1.8 else 1))
-		if dir:length() > 0.1 then e.rot = vec3(0, dampAngle(e.rot.y, dir:yaw(), 8, dt), 0) end
-	end,
+	params = { speed = 2.2 }, start = "patrol",
+	see = { tag = "player", range = 16, angle = 110, memory = 3 },                 -- looks for the nearest entity with the tag
+	hear = true,                                                                  -- world.alert(pos, radius) reaches it
+	states = {
+		patrol = { update = function(self) self:wander(8, 1.4) end },
+		look = { enter = function(self) self.spot = self.heard end, update = function(self) self:walk(self.spot, self.speed) end },
+		chase = {
+			enter = function(self) world.say(nil, "[shouting]") end,
+			update = function(self) self:walk(self.lastSeen, self.speed * 1.7, { near = 1.6 }) end,
+		},
+		strike = {                                                                  -- telegraph, then hit: fair and readable
+			enter = function(self) self:stand() self.entity:play("punch", { layer = "arm", mask = "chest", loop = false, restart = true }) end,
+			update = function(self) if self.target then self:face(self.target) end end,
+		},
+	},
+	rules = {                                                                      -- checked in order, every frame
+		{ from = { "patrol", "look" }, to = "chase", when = function(self) return self.sees end, why = "sees the player" },
+		{ from = "patrol", to = "look", when = function(self) return self.heard ~= nil end, why = "heard something" },
+		{ from = "chase", to = "strike", when = function(self) return self.target and self.entity:dist(self.target) < 1.8 end, why = "close enough" },
+		{ from = "strike", to = "chase", when = function(self, seconds) return seconds > 1 end, why = "blow is over" },
+		{ from = "chase", to = "patrol", when = function(self) return not self.target end, why = "lost the player" },
+		{ from = "look", to = "patrol", when = function(self, seconds) return seconds > 6 end, why = "found nothing" },
+	},
 }
 ```
+```lua run
+world.spawn({ name = "floor", model = geo.box(30, 1, 30), pos = vec3(0, -0.5, 0), body = "static" })
+local g = world.spawn("droid", { name = "guard", pos = vec3(0, 0.05, 0), body = "character", brain = "guard_doc" })
+world.after(0.2, function() world.alert(vec3(4, 0, 4), 20) end)
+world.after(0.6, function() assert(rawget(g, "_brain").state == "look") end)
+```
+In a state, `self` has `entity state time` (seconds in it) and the params; from the senses `sees`, `target` (until `memory` seconds after it was last seen), `lastSeen`, `lost` (seconds since), `heard`. It can `self:walk(goal, speed, { near, avoid })` (true once there; around obstacles when `world.grid` holds a map), `self:face(point or entity)`, `self:wander(radius, speed)`, `self:stand()`, `self:canSee(entity)` and `self:go("state", "why")`. `rules` without `from` apply in every state. `init(self)` runs once, `always(self, dt)` every frame. Shots, steps and doors should call `world.alert(pos, radius, source)`.
 Good opponents telegraph: turn, pause and play a sound before attacking; miss the first shots; lose track of the player after a few seconds.

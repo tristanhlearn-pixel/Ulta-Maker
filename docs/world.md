@@ -8,11 +8,12 @@ A scene returns a function `(world)` or a table: `env` (see environment), `terra
 Changes made by hand in the editor are saved beside the scene in `scenes/<name>.edits.luau` and applied while it spawns. You can edit that file too, or fold its values into the scene and delete it:
 ```lua
 return {
-	change = { ["crate#3"] = { pos = vec3(1, 0, 2) }, ["lamp#1"] = false },  -- the third top-level crate; false removes
+	change = { ["crate#3"] = { was = vec3(4, 0, 0), pos = vec3(1, 0, 2) }, ["lamp#1"] = { was = vec3(0, 3, 0), gone = true } },
 	add = { { prefab = "crate", name = "crate", pos = vec3(4, 0, 0) } },
 	env = { exposure = 0.5 },
 }
 ```
+`was` is where the scene itself puts the thing; by it the change finds the same thing again after you have rewritten the scene, or the nearest of that name. So feel free to regenerate a scene: what the user moved by hand stays moved. `prefabs/<name>.edits.luau` holds changes the user gave to all of a kind.
 
 ## Spawning
 `world.spawn("name", {...})` uses `prefabs/name`, else `models/name`. `world.spawn({...})` describes one inline. It returns the entity.
@@ -27,7 +28,9 @@ return {
 | `light` | `{type="point"/"spot"/"rect", color, intensity, range, angle, softness, size, shadows}`; intensity 1 lights a surface 1 m away like full sun |
 | `script`, `scripts` | `"name"`, or `{ "a", b = {param = 1} }` |
 | `play`, `fx`, `sound` | start a clip, effect or sound attached to it |
+| `brain` | behaviour with senses, see ai |
 | `movable` | `true` keeps it out of baked light |
+| `floating` | `true`: belongs in the air, so the placement check says nothing |
 | `children` | list of spawn tables, each may name a `prefab` |
 | `onHit(e, other, speed)`, `onTrigger(e, other)`, `onTriggerEnd`, `onAnim(e, event)`, `onDestroy(e)` | inline callbacks |
 
@@ -64,6 +67,7 @@ return {
 	hurt = function(self, amount) self.entity:destroy() end,   -- other code calls e:send("hurt", 5)
 }
 ```
+`limits = { speed = { 0, 360 }, mode = { "slow", "fast" } }` beside `params` gives those values sliders and lists in the editor.
 Hooks: `start`, `update(dt)` every frame, `fixed(dt)` at 60 Hz with physics, `stop`, `onHit(other, speed)`, `onTrigger(other)`, `onTriggerEnd(other)`, `onAnim(event)`, `onExplosion(pos, power)`. A script that errors is reported once and stopped.
 
 ## Time and events
@@ -78,7 +82,16 @@ world.on("score", function(n) world.lastScore = n end)
 world.emit("score", 5)
 assert(world.lastScore == 5)
 ```
-`world.dt`, `world.time`, `world.timeScale(0.3)`, `world.onUpdate(fn)`, `world.save("slot", table)`, `world.loadSave("slot")`.
+`world.dt`, `world.time`, `world.timeScale(0.3)`, `world.onUpdate(fn)`.
+
+## Saving
+```lua run
+world.save("doc", { pos = vec3(1, 2, 3), coins = 12, bag = { "key", "rope" }, story = world.story() })
+local d = world.loadSave("doc")                                -- nil if there is none
+assert(d.pos == vec3(1, 2, 3) and world.saves()[1].name == "doc")
+world.deleteSave("doc")
+```
+Values, vectors and tables of them can be saved; save an entity as its name and values. The save before is kept and used if the newer one is damaged. For slots in the pause menu see ui.
 
 ## Maths
 `vec3(x,y,z)` supports `+ - * /`, `.x .y .z`, and `:length() :unit() :dot(b) :cross(b) :dist(b) :lerp(b,t) :flat() :withY(y) :yaw() :angle(b)`. `quat(vec3 degrees)` multiplies with quats and vectors; it has `.forward .right .up .euler`, `:slerp(q,t)`, `:inverse()`. `lookRotation(dir)`.

@@ -23,11 +23,17 @@ world.ui.set("shop", nil)
 ```
 
 ## The pause menu
-Every game has one without any code: Escape or Start opens it, with Resume, Restart, Controls, Settings (volume, look speed, graphics quality, full screen) and Quit. The game stands still meanwhile, the mouse is released, and settings are remembered. In `game.luau`:
+Every game has one without any code: Escape or Start opens it, with Resume, Restart, Controls, Settings (volume, music, look speed, graphics quality, edge smoothing, screen shake, subtitles, language, full screen) and Quit. The game stands still meanwhile, the mouse is released, and settings are remembered. In `game.luau`:
 ```lua
 return { title = "Doc game", start = "main",
-	menu = { accent = "#ff3d9a" },                                         -- or menu = false to make your own
-	controls = { { "W A S D", "Move" }, { "Left click", "Fire" } },        -- fills the Controls page; always give this
+	input = { dash = { "Q", "PadB" } },
+	controls = { { "W A S D", "Move" }, { "Left click", "Fire" }, { "dash", "Dash" } },   -- fills the Controls page; always give this
+	menu = { accent = "#ff3d9a",                                                          -- or menu = false to make your own
+		save = function() return { pos = world.find("player").pos, story = world.story() } end,   -- adds Save and Load with five slots
+		load = function(d) world.story(d.story) world.find("player").pos = d.pos end },
 }
 ```
-`world.pause()` opens it from code; `world.settings` holds what the player chose (`volume sensitivity quality`).
+Players can change every key on the Controls page that is a key or an action (`dash`). `world.pause()` opens the menu from code; `world.settings` holds what the player chose (`volume music sensitivity invert quality smoothing shake subtitles language`).
+
+## Subtitles
+`world.say("Mira", "Behind you!")` or `world.say(nil, "[thunder]")` shows a line long enough to be read, in the size the player has chosen; it returns the seconds. Options: `time`, `sound` (the voice), `at`. Give one for every voice and every sound that matters to play. Conversations, quests and translations: see story.

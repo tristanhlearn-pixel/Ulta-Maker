@@ -14,7 +14,7 @@ pub fn topics(root: &Path) -> Vec<(String, String)> {
 /// something is, `uniforms` or `params` what can be changed about it.
 fn library(root: &Path) -> String {
     let mut out = String::from("# Library\n\nReady-made assets for every game. Use them by name; `look` with asset `\"fx/*\"` or `\"materials/ice, materials/lava\"` shows several side by side.\n\nChange one object with `set = { tint = \"#ff0000\" }` in `spawn` or `e:set(\"tint\", ...)`. Make a named variant with a file such as `materials/acid.luau`: `return { base = \"lava\", uniforms = { hot = \"#7dff3a\" } }` (also for fx, post, textures, sounds and prefabs). Values in braces are the ones to change, with their defaults.\n");
-    for (kind, title) in [("materials", "Materials"), ("fx", "Effects: world.fx(name, { pos, dir, scale, uniforms })"), ("post", "Screen filters: world.post(name), world.postSet(name, key, value), world.post(name, nil)"), ("models", "Models"), ("textures", "Textures"), ("anims", "Animations"), ("sounds", "Sounds"), ("lib", "Shared code: require(name)")] {
+    for (kind, title) in [("materials", "Materials"), ("fx", "Effects: world.fx(name, { pos, dir, scale, uniforms })"), ("feel", "Game feel: world.feel(name, { at, entity, dir, power, text })"), ("post", "Screen filters: world.post(name), world.postSet(name, key, value), world.post(name, nil)"), ("models", "Models"), ("textures", "Textures"), ("anims", "Animations"), ("sounds", "Sounds"), ("lib", "Shared code: require(name)")] {
         let mut names: Vec<_> = std::fs::read_dir(root.join("library").join(kind)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "luau")).collect();
         names.sort();
         out += &format!("\n## {title}\n");

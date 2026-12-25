@@ -313,6 +313,163 @@ fn files_from_other_programs_come_in() {
 }
 
 #[test]
+fn things_in_the_wrong_place_are_found() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "p", "template": "empty"}));
+    let scene = |extra: &str| format!("return function(world) world.env({{ gi = false }})
+        world.spawn({{ name = 'floor', model = geo.box(30, 1, 30), pos = vec3(0, -0.5, 0), material = '#808080', body = 'static' }})
+        world.spawn({{ name = 'table', model = geo.box(2, 0.8, 1), pos = vec3(0, 0.4, 0), body = 'static' }})
+        world.spawn({{ name = 'vase', model = geo.cylinder(0.1, 0.3), pos = vec3(0, 0.95, 0) }})
+        world.spawn({{ name = 'wall', model = geo.box(10, 3, 0.2), pos = vec3(0, 1.5, -5), body = 'static' }})
+        world.spawn({{ name = 'clock', model = geo.cylinder(0.2, 0.05), pos = vec3(-2, 2, -4.875), rot = vec3(90, 0, 0) }})
+        world.spawn({{ name = 'drone', floating = true, model = geo.sphere(0.2), pos = vec3(0, 6, 5) }})
+        world.spawn('droid', {{ name = 'bot', pos = vec3(3, 0.02, 6), body = 'character' }})
+        {extra} end");
+    let w = e.ok("files", json!({"action": "write", "look": false, "path": "scenes/a.luau", "content": scene("")}));
+    assert!(!w["text"].as_str().unwrap().contains("placement"), "a sound scene is left in peace: {}", w["text"]);
+    let w = e.ok("files", json!({"action": "write", "look": false, "path": "scenes/a.luau", "content": scene("
+        world.spawn({ name = 'cup', model = geo.cylinder(0.05, 0.1), pos = vec3(0.6, 1.05, 0) })
+        world.spawn({ name = 'picture', model = geo.box(1, 0.7, 0.05), pos = vec3(1, 1.6, -4.8) })
+        world.spawn({ name = 'barrel', model = geo.cylinder(0.4, 1), pos = vec3(-4, 0.2, 2), body = 'dynamic' })
+        for i = 1, 2 do world.spawn({ name = 'crate', model = geo.box(1, 1, 1), pos = vec3(5, 0.5, 2), body = 'static' }) end
+        world.spawn({ name = 'tile', model = geo.box(2, 0.4, 2), pos = vec3(14.9, -0.2, -8), material = '#a02020' })
+        world.spawn({ name = 'gem', model = geo.sphere(0.08), pos = vec3(2, 0.3, -5) })")}));
+    let t = w["text"].as_str().unwrap();
+    for want in ["cup#1 at (0.6, 1.0, 0.0) floats 0.20 m above table#1", "picture#1", "0.07 m away from wall#1", "barrel#1 is stuck 0.", "crate#1 and crate#2 stand in the same place", "gem#1 at (2.0, 0.3, -5.0) is 100% inside wall#1", "which flickers"] { assert!(t.contains(want), "missing: {want}\n{t}"); }
+    for no in ["vase", "clock", "drone", "bot#", "table#1 at"] { assert!(!t.contains(no), "wrongly blamed: {no}\n{t}"); }
+    // Pictures say where they were taken from and how bright they are.
+    let r = e.ok("look", json!({"game": "p", "scene": "a", "names": true, "grid": true, "size": [320, 180], "views": [{"pos": [4, 4, 9], "look": [0, 0, 0]}]}));
+    assert!(r["text"].as_str().unwrap().contains("camera at vec3(4.000, 4.000, 9.000)") && r["text"].as_str().unwrap().contains("brightness 0."), "{}", r["text"]);
+    assert_eq!(e.ok("exec", json!({"code": "world.find('__grid') == nil"}))["text"], "true", "the grid goes again");
+    let dark = e.ok("exec", json!({"code": "world.env({ sky = '#000000', sun = 0, ambient = 0 })", "shot": true}));
+    assert!(dark["text"].as_str().unwrap().contains("TOO DARK"), "{}", dark["text"]);
+}
+
+#[test]
+fn brains_decide_and_say_why() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "b", "template": "empty"}));
+    e.ok("files", json!({"action": "write", "look": false, "files": {
+        "brains/guard.luau": "return { start = 'patrol', params = { speed = 2.4 }, see = { range = 14, angle = 120, memory = 2 }, hear = true, states = { patrol = { update = function(self) self:wander(6) end }, look = { update = function(self) self:walk(self.spot, 3) end, enter = function(self) self.spot = self.heard end }, chase = { update = function(self) self:walk(self.lastSeen, self.speed * 1.6, { near = 1.5 }) end } }, rules = { { from = { 'patrol', 'look' }, to = 'chase', when = function(self) return self.sees end, why = 'sees the player' }, { from = 'patrol', to = 'look', when = function(self) return self.heard ~= nil end, why = 'heard something' }, { from = 'chase', to = 'patrol', when = function(self) return not self.target end, why = 'lost the player' } } }",
+        "scenes/a.luau": "return function(world) world.env({ gi = false }) world.spawn({ name = 'floor', model = geo.box(40, 1, 40), pos = vec3(0, -0.5, 0), body = 'static' }) world.spawn({ name = 'wall', model = geo.box(8, 3, 0.4), pos = vec3(0, 1.5, 0), body = 'static' }) world.spawn('droid', { name = 'player', pos = vec3(0, 0.05, 6), body = 'character', tags = { 'player' } }) world.spawn('droid', { name = 'guard', pos = vec3(0, 0.05, -5), rot = vec3(0, 180, 0), body = 'character', brain = 'guard' }) end"}}));
+    let r = e.ok("play", json!({"game": "b", "scene": "a", "steps": [
+        {"wait": 0.5}, {"expect": "rawget(world.find('guard'), '_brain').state == 'patrol'"},
+        {"exec": "world.alert(vec3(6, 0, -8), 30)"}, {"wait": 0.5}, {"expect": "rawget(world.find('guard'), '_brain').state == 'look'"},
+        {"exec": "world.find('player').pos = vec3(5, 0.05, -9)"}, {"wait": 1.5}, {"expect": "rawget(world.find('guard'), '_brain').state == 'chase'"},
+        {"exec": "world.find('player').pos = vec3(-17, 0.05, 15)"}, {"wait": 4}, {"expect": "rawget(world.find('guard'), '_brain').state == 'patrol'"}]}));
+    assert!(!r["text"].as_str().unwrap().contains("FAIL"));
+    let l = e.ok("inspect", json!({"game": "b", "logic": true}));
+    let l = l["text"].as_str().unwrap();
+    for want in ["guard#1 brain guard: patrol for", "because: lost the player", "patrol > look (heard something)", "look > chase (sees the player)"] { assert!(l.contains(want), "{want}\n{l}"); }
+}
+
+#[test]
+fn cameras_menus_saves_and_feeling() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "m", "template": "empty"}));
+    e.ok("files", json!({"action": "write", "look": false, "files": {
+        "game.luau": "return { title = 'M', start = 'a', controls = { { 'W A S D', 'Move' }, { 'Space', 'Jump' }, { 'dash', 'Dash' } }, input = { dash = { 'Q', 'PadB' } }, menu = { save = function() return { p = world.find('a').pos } end, load = function(d) world.got = d.p end } }",
+        "scenes/a.luau": "return function(world) world.env({ gi = false }) world.spawn({ name = 'floor', model = geo.box(60, 1, 60), pos = vec3(0, -0.5, 0), body = 'static' }) A = world.spawn({ name = 'a', model = geo.box(1, 2, 1), pos = vec3(0, 1, 0), body = 'kinematic' }) B = world.spawn({ name = 'b', model = geo.box(1, 2, 1), pos = vec3(6, 1, -6), body = 'kinematic' }) world.spawn({ name = 'wall', model = geo.box(10, 6, 0.5), pos = vec3(0, 3, 20), body = 'static' }) end"}}));
+    e.ok("play", json!({"game": "m", "scene": "a", "steps": [
+        // Inside the dead zone the camera rests; beyond it follows; a group stays in the picture; walls and limits hold.
+        {"exec": "world.camera.rig = world.rigs.follow(A, { offset = vec3(0, 5, 10), dead = 0.4, smooth = 0.1 })"}, {"wait": 0.5}, {"exec": "cx = world.camera.pos.x A.pos += vec3(1, 0, 0)"}, {"wait": 1}, {"expect": "math.abs(world.camera.pos.x - cx) < 0.05"},
+        {"exec": "A.pos += vec3(8, 0, 0)"}, {"wait": 1.5}, {"expect": "world.camera.pos.x > 3 and world.camera.pos.x < 9"},
+        {"exec": "A.pos = vec3(0, 1, 0) B.pos = vec3(25, 1, -20) world.camera.rig = world.rigs.follow({ A, B }, { offset = vec3(0, 5, 10), group = { pad = 2, min = 5, max = 80 } })"}, {"wait": 2}, {"expect": "world.camera.toScreen(A.pos) ~= nil and world.camera.toScreen(B.pos) ~= nil"},
+        {"exec": "world.camera.rig = world.rigs.follow(A, { offset = vec3(0, 4, 30) })"}, {"wait": 0.5}, {"expect": "world.camera.pos.z < 20"},
+        {"exec": "world.camera.rig = world.rigs.follow(A, { offset = vec3(0, 4, 12), confine = { min = vec3(-5, 0, -5), max = vec3(5, 3, 8) } })"}, {"wait": 0.5}, {"expect": "world.camera.pos.y <= 3.01 and world.camera.pos.z <= 8.01"},
+        {"exec": "p0 = world.camera.pos world.camera.to(world.rigs.side(A, { distance = 12 }), { time = 1 })"}, {"wait": 0.5}, {"exec": "mid = world.camera.pos"}, {"wait": 0.8}, {"expect": "mid:dist(p0) > 0.3 and mid:dist(world.camera.pos) > 0.3"},
+        // Shaking leaves a camera without a rig exactly where it was.
+        {"exec": "world.camera.rig = nil world.camera.pos = vec3(0, 3, 9) world.camera.shake(1) world.feel('hit_heavy', { entity = A, dir = vec3(1, 0, 0) })"}, {"wait": 2.5}, {"expect": "world.camera.pos:dist(vec3(0, 3, 9)) < 0.001"}, {"expect": "world.timeScale() == 1 and A.scale:dist(vec3(1, 1, 1)) < 0.001"},
+        // Another key for jumping, chosen in the menu as a player does.
+        {"tap": "Escape"}, {"wait": 0.05}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Enter"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Enter"}, {"tap": "F"}, {"tap": "Escape"}, {"tap": "Down"}, {"tap": "Enter"}, {"tap": "Enter"}, {"tap": "Escape"}, {"tap": "Escape"},
+        {"exec": "jumps = 0 world.onUpdate(function() if input.pressed('jump') then jumps += 1 end end)"}, {"tap": "Space"}, {"expect": "jumps == 0"}, {"tap": "F"}, {"expect": "jumps == 1 and input.name('jump') == 'F'"},
+        {"expect": "world.saves()[1].name == 'slot1' and world.loadSave('slot1').p == vec3(0, 1, 0)"}
+    ]}));
+    let t = e.fails("world.save('x', { who = { it = A } })");
+    assert!(t.contains("data.who.it is an entity"), "{t}");
+    // Every preset runs.
+    e.ok("exec", json!({"code": "for _, f in __engine.list('feel') do world.feel(f, { at = vec3(0, 1, 0), entity = A, text = '-1' }) end", "run": 1.5}));
+}
+
+/// Hand edits find their object again after the scene has been rewritten around them.
+#[test]
+fn hand_edits_survive_a_rewrite() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "h", "template": "empty"}));
+    let list = "(function() local o = {} for _, e in world.all() do if e.name == 'crate' then table.insert(o, `{math.round(e.pos.x * 10)}/{math.round(e.pos.z * 10)}/{e:getScript('spin').speed}`) end end table.sort(o) return table.concat(o, ' ') end)()";
+    let put = |e: &mut Engine, first: &str, dx: f32| { e.ok("files", json!({"action": "write", "look": false, "path": "scenes/a.luau", "content": format!("return function(world) world.env({{ gi = false }}) {first} for i = 1, 3 do world.spawn('crate', {{ pos = vec3(i * 2 + {dx}, 0.5, 0) }}) end end")})); };
+    e.ok("files", json!({"action": "write", "look": false, "files": {"prefabs/crate.luau": "return { model = geo.box(1, 1, 1), script = 'spin' }", "scripts/spin.luau": "return { params = { speed = 1 } }", "scenes/a.edits.luau": "return { change = { ['crate#2'] = { was = vec3(4, 0.5, 0), pos = vec3(4, 0.5, 3), scripts = { spin = { speed = 7 } } }, ['crate#3'] = { was = vec3(6, 0.5, 0), gone = true } } }"}}));
+    put(&mut e, "", 0.0);
+    let see = |e: &mut Engine| e.ok("exec", json!({"game": "h", "scene": "a", "code": list}))["text"].as_str().unwrap().to_string();
+    assert_eq!(see(&mut e), "\"20/0/1 40/30/7\"");
+    put(&mut e, "world.spawn('crate', { pos = vec3(-6, 0.5, 0) })", 0.0);
+    assert_eq!(see(&mut e), "\"-60/0/1 20/0/1 40/30/7\"", "one more crate before them changes nothing");
+    put(&mut e, "", 0.3);
+    assert_eq!(see(&mut e), "\"23/0/1 40/30/7\"", "a little to the side is still the same crate");
+    e.ok("files", json!({"action": "write", "look": false, "path": "prefabs/crate.edits.luau", "content": "return { scripts = { spin = { speed = 3 } } }"}));
+    assert_eq!(see(&mut e), "\"23/0/3 40/30/7\"", "changes to all of a kind lie below those to one");
+}
+
+/// A stand-in for Poly Haven answers here, in the shapes the real one uses.
+#[test]
+fn free_assets_are_found_and_fetched() {
+    use std::io::Read;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([170, 90, 60]))).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let obj = { let mut b: Vec<u8> = Vec::new(); for p in [[-0.4f32, 0.0, 0.0], [0.4, 0.0, 0.0], [0.0, 0.5, 0.0]] { for x in p { b.extend(x.to_le_bytes()); } } for i in [0u16, 1, 2] { b.extend(i.to_le_bytes()); } b };
+    let gltf = json!({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}], "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-0.4, 0, 0], "max": [0.4, 0.5, 0]}, {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}], "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 6}], "buffers": [{"uri": "stool.bin", "byteLength": 42}]}).to_string().into_bytes();
+    let info = |p: &str, n: usize| json!({"url": format!("{base}/dl/{p}"), "size": n});
+    let pages: Vec<(String, Vec<u8>)> = vec![
+        ("/assets?t=models".into(), json!({"wooden_stool": {"name": "Wooden Stool", "tags": ["wood"], "categories": ["seating"], "authors": {"A Maker": "All"}, "dimensions": [800, 1, 500]}, "bad": {"name": "Bad Stool", "authors": {}}, "rock": {"name": "Rock", "tags": ["stone"]}}).to_string().into()),
+        ("/assets?t=textures".into(), json!({"brick": {"name": "Brick", "dimensions": [1800, 1800], "authors": {"C": "All"}}}).to_string().into()),
+        ("/assets?t=hdris".into(), b"{}".to_vec()),
+        ("/files/wooden_stool".into(), json!({"gltf": {"1k": {"gltf": {"url": format!("{base}/dl/stool_1k.gltf"), "size": gltf.len(), "include": {"stool.bin": info("stool.bin", obj.len())}}}}}).to_string().into()),
+        ("/files/bad".into(), json!({"gltf": {"1k": {"gltf": {"url": format!("{base}/dl/stool_1k.gltf"), "size": gltf.len(), "include": {"../../../evil.txt": info("stool.bin", obj.len())}}}}}).to_string().into()),
+        ("/files/brick".into(), json!({"Diffuse": {"1k": {"png": info("a.png", png.len())}}, "arm": {"1k": {"png": info("a.png", png.len())}}}).to_string().into()),
+        ("/dl/stool_1k.gltf".into(), gltf.clone()), ("/dl/stool.bin".into(), obj.clone()), ("/dl/a.png".into(), png.clone())];
+    std::thread::spawn(move || for mut c in server.incoming().flatten() {
+        let mut b = [0u8; 4096];
+        let n = c.read(&mut b).unwrap_or(0);
+        let path = String::from_utf8_lossy(&b[..n]).split(' ').nth(1).unwrap_or("").to_string();
+        let body = pages.iter().find(|p| p.0 == path).map(|p| &p.1);
+        let _ = write!(c, "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", if body.is_some() { "200 OK" } else { "404 Not Found" }, body.map_or(0, |b| b.len()));
+        let _ = c.write_all(body.map_or(&[], |b| b));
+    });
+    let d = project(&[]);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ultra")).arg("engine").arg("--root").arg(d.path()).env("ULTRA_MUTE", "1").env("ULTRA_POLYHAVEN", &base).env("NO_PROXY", "127.0.0.1").env("no_proxy", "127.0.0.1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let (i, o) = (c.stdin.take().unwrap(), BufReader::new(c.stdout.take().unwrap()));
+    let mut e = Engine(c, i, o);
+    e.ok("project", json!({"action": "new", "game": "a", "template": "empty"}));
+    let f = e.ok("project", json!({"action": "find", "text": "wooden stools"}));
+    assert!(f["text"].as_str().unwrap().starts_with("wooden_stool (model, 0.80 x 0.50 x 0.00 m)"), "{}", f["text"]);
+    e.ok("project", json!({"action": "get", "id": "wooden_stool"}));
+    e.ok("project", json!({"action": "get", "id": "brick"}));
+    let bad = e.raw("project", json!({"action": "get", "id": "bad"}));
+    assert!(bad["error"] == true && bad["text"].as_str().unwrap().contains("refused"), "{}", bad["text"]);
+    let r = e.ok("exec", json!({"game": "a", "code": "(function() world.spawn('wooden_stool', { material = 'brick' }) return world.modelInfo('wooden_stool').size end)()"}));
+    assert!(r["text"].as_str().unwrap().contains("vec3(0.8, 0.5, 0)"), "{}", r["text"]);
+    assert!(std::fs::read_to_string(d.path().join("games/a/files/CREDITS.txt")).unwrap().contains("Wooden Stool\" by A Maker, CC0"));
+}
+
+#[test]
+fn a_review_names_what_is_missing() {
+    let d = project(&[]);
+    let mut e = Engine::new(d.path());
+    e.ok("project", json!({"action": "new", "game": "r", "template": "empty"}));
+    e.ok("files", json!({"action": "write", "look": false, "files": {"game.luau": "return { title = 'New game', start = 'a' }", "scenes/a.luau": "return function(world) world.env({ gi = false }) world.spawn({ name = 'floor', model = geo.box(20, 1, 20), pos = vec3(0, -0.5, 0), body = 'static' }) world.spawn({ name = 'cube', model = geo.box(1, 1, 1), pos = vec3(0, 3, 0) }) end"}}));
+    let r = e.raw("project", json!({"action": "review", "game": "r", "steps": [{"wait": 0.2}, {"shot": "a"}]}));
+    let t = r["text"].as_str().unwrap();
+    for want in ["NOT FINISHED", "never told the keys", "it is silent", "cube#1", "Scorecard"] { assert!(t.contains(want), "{want}\n{t}"); }
+    assert_eq!(r["images"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn two_players_share_a_world() {
     let d = project(&[]);
     let mut e = Engine::new(d.path());

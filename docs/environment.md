@@ -21,6 +21,7 @@ world.env({ sunElevation = 8, sunAzimuth = 250, sunColor = "#ffb070", top = "#26
 world.env({ sky = "#050608", sun = 0, ambient = 0.15, fog = 0.02, fogColor = "#0a0d12" })       -- interior or night
 world.env({ sky = "painted", sun = 1, skyUniforms = { band = "#48ffb0" }, skyCode = [[ c += band * pow(sat(1.0 - abs(dir.y - 0.35 - noise2(dir.xz * 3.0) * 0.15) * 6.0), 2.0) * 0.4; ]] })
 ```
+A photographed sky lights everything by itself: `env = { sky = "files/evening/evening.hdr" }`, an equirectangular `.hdr` such as `project` action `find` with kind `sky` fetches. The sun is put where the picture shows it, unless `sunElevation` or `sunAzimuth` is given; `skyTurn` (degrees) turns the picture, `skyBright` (1) sets its strength.
 Mood comes mostly from sun angle, fog colour and contrast between warm key light and cool shadow. Interiors with walls and a roof are dark by themselves (see live light below): light them with spawned lights and visible fixtures of a glowing material. Ready-made moods: `env = { preset = "dusk" }`, one of `day morning dusk overcast night storm interior space`; other keys override it.
 Changing `painted` sky values rebuilds the sky (tens of milliseconds); for a continuous day cycle use `"atmosphere"` and move `sunElevation`.
 

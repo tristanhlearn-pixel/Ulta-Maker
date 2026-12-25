@@ -45,6 +45,24 @@ world.fx("explosion", { pos = vec3(0, 0, -20), scale = 1.5 })
 ```
 Convincing effects layer a flash, a body, sparks, lingering smoke and a light. Judge them with `look` asset `fx/x`: a strip of `frames` over `seconds` that closes in on the effect by itself and says how large the view is (`distance` fixes it, to compare sizes). See the `library` page for ready-made ones (fire, smoke, explosions, lightning, magic, weather, splashes...); most take `uniforms` such as colours.
 
+## Game feel
+`world.feel("hit_heavy", { at, entity, dir, power, text })` makes one moment land: camera shake and kick, a frozen instant, a flash and squash of the thing, a wash over the screen, controller rumble, sound, particles, a number. `power` (1) scales all of it, and distance weakens it. Use it for every action the player should notice.
+Library: `hit_light hit_heavy hurt kill explode shoot land jump pickup level_up deny`. Your own in `feel/`, from scratch or with `base`:
+```lua file=feel/anvil_doc.luau
+return {
+	shake = { size = 0.3, push = true }, stop = 0.06,                          -- push: along `dir`; stop: seconds the world stands still
+	slow = { scale = 0.4, time = 0.2 }, flash = { color = "#ffd080", glow = 2, time = 0.1 }, squash = 0.2,
+	kick = { fov = -4, pitch = 1, back = 0.05, time = 0.25 }, screen = { color = "#ffffff", alpha = 0.2, time = 0.2 },
+	rumble = { strong = 0.6, weak = 0.3, time = 0.15 }, sound = "hit", fx = "sparks", reach = 30,
+}
+```
+```lua run
+local e = world.spawn({ name = "pot", model = geo.box(1, 1, 1), pos = vec3(0, 0.5, 0), material = "#a06040" })
+world.feel("anvil_doc", { entity = e, dir = vec3(1, 0, 0), power = 1.2, text = "-25" })
+world.popup("+1", vec3(0, 2, 0), { color = "#ffe080", size = 30 })         -- words in the world: damage, "+1", "Locked"
+```
+Players can turn shaking down in the settings, which weakens all of this.
+
 ## Ribbons
 `world.trail(entity, {width, endWidth, life, color, material, offset, normal})`: tracers, sword arcs, tyre marks (`normal = vec3(0,1,0)`). It ends by itself when the entity is destroyed.
 

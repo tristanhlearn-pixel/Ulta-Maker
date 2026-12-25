@@ -1578,7 +1578,9 @@ local function sweep(list) for i = #list, 1, -1 do if list[i].dead or list[i]._d
 
 local function tick(dt)
 	-- What shaking did to the camera last frame goes first, so that nobody builds on it.
-	if cam._undo then cam.pos, cam.quat = cam._undo[1], cam._undo[2] rawset(cam, "_undo", nil) end
+	-- If somebody has moved it since, that stands.
+	local undo = cam._undo
+	if undo then if V.magnitude(cam.pos - undo[3]) < 1e-4 then cam.pos, cam.quat = undo[1], undo[2] end rawset(cam, "_undo", nil) end
 	if menu.on and not menu.open and (any("pause", 1) or (input._grabbed and not E.focused())) then inner.openMenu() return end
 	now += dt
 	frame += 1
@@ -1637,6 +1639,7 @@ local function tick(dt)
 		cam.quat = cam.quat * quat(vec3(noise.perlin(vec3(t, 9, 0)) * k * 3, noise.perlin(vec3(9, t, 0)) * k * 3, noise.perlin(vec3(3, 3, t)) * k * 4))
 		rawset(cam, "_shake", cam._shake * math.exp(-5 * dt))
 	end
+	if cam._undo then cam._undo[3] = cam.pos end
 end
 
 local function fixed(dt)

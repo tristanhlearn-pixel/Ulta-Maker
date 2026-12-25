@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 const KINDS: [(&str, &str); 3] = [("hdris", "sky"), ("textures", "surface"), ("models", "model")];
 
+#[derive(Clone)]
 pub struct Found {
     pub id: String,
     pub name: String,
