@@ -62,7 +62,7 @@ Then ask for what you want: *"Make a top-down shooter in a flooded city at night
 - **Game feel**: one call gives a hit its shake, freeze, flash, squash, sound, sparks and rumble
 - **Behaviour**: brains made of states, rules and senses (sight, hearing, memory) that record why they do what they do
 - **Story**: conversations with choices, quests, subtitles, translations, all plain text
-- **For players, in every game without asking**: keys that can be changed, five save slots with a backup of each, settings for sound, picture, shaking and subtitles, and a loading screen that prepares everything so that nothing stutters later
+- **For players, in every game without asking**: keys that can be changed, five save slots with a backup of each, settings for sound, picture, shaking and subtitles, and a loading screen that prepares models, effects and shaders, so that games do not stutter the first time something appears
 - **Cutscenes**: camera moves, actors, subtitles, sound and events on one timeline
 - **Multiplayer**: host and join over UDP, shared entities that move smoothly for everyone, and tests that run several players at once
 - **The rest**: synthesised or recorded sound, music, interface, navigation

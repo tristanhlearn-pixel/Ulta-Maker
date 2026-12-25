@@ -325,6 +325,11 @@ fn bake_probe(s: &Scene, a: &Area, n: usize, samples: u32) -> Vec<u8> {
 /// Set in exported games, whose files are final.
 pub static FINISHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Light of the last scenes, still on the graphics card. A scene that starts over has it from the first
+/// frame; otherwise everything would be drawn without it for a moment, with shaders of their own.
+#[derive(Resource, Default)]
+struct Kept(Vec<(u64, Vec<Handle<Image>>)>);
+
 pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     for a in s.volumes.iter().chain(&s.probes) { lo = lo.min(a.center - a.size * 0.5); hi = hi.max(a.center + a.size * 0.5); }
@@ -337,6 +342,7 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
     keys.hash(&mut h);
     format!("{:?}", (((e.sun_dir() * 256.0).round().as_ivec3(), e.sun_color, e.sunlight(255.0), e.top, e.horizon, e.ground, e.cloud_cover), (&e.sky, &e.sky_code, e.ambient), (s.samples, s.bounces, s.probe_size, &s.volumes, &s.probes))).hash(&mut h);
     5u32.hash(&mut h); // format version
+    if let Some(p) = &e.photo { format!("{:?}", (&p.path, p.turn, p.bright, p.image.size)).hash(&mut h); }
     let key = h.finish();
     let dir = w.resource::<Game>().dir.join("baked");
     // Exactly `<scene>-<16 hex digits>.bin`, which only this function writes.
@@ -347,7 +353,9 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
     if FINISHED.load(std::sync::atomic::Ordering::Relaxed) && !file.is_file() && let Some(f) = have().into_iter().max_by_key(|f| f.metadata().and_then(|m| m.modified()).ok()) { file = f; }
     let start = std::time::Instant::now();
     let (tris, lights) = (geo.tri_count(), lamps.len());
+    let kept = w.get_resource_or_init::<Kept>().0.iter().find(|k| k.0 == key && file.is_file()).map(|k| k.1.clone());
     let blob = match std::fs::read(&file) {
+        _ if kept.is_some() => vec![],
         Ok(b) => b,
         Err(_) => {
             // Painted skies are baked on the GPU; reuse those pixels as the light coming from outside.
@@ -368,7 +376,10 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
     let old: Vec<Entity> = w.query_filtered::<Entity, With<LightProbe>>().iter(w).collect();
     old.into_iter().for_each(|e| { w.despawn(e); });
     let mut o = 0;
+    let mut used = Vec::new();
+    let mut old = kept.into_iter().flatten();
     for a in &s.volumes {
+        if let Some(h) = old.next() { used.push(h.clone()); volume(w, s, a, h); continue; }
         let r = |k: usize| u32::from_le_bytes(blob[o + k * 4..o + k * 4 + 4].try_into().unwrap());
         let d = uvec3(r(0), r(1), r(2));
         o += 12;
@@ -377,16 +388,31 @@ pub fn bake(w: &mut World, s: &Settings) -> Result<String, String> {
         im.sampler = bevy::image::ImageSampler::linear();
         o += len;
         let h = w.resource_mut::<Assets<Image>>().add(im);
-        w.spawn((Owned, Name::new("bounced light"), LightProbe { falloff: Vec3::splat(0.04), ..default() }, IrradianceVolume { voxels: h, intensity: env::white() * s.boost, ..default() }, Transform::from_translation(a.center).with_scale(a.size)));
+        used.push(h.clone());
+        volume(w, s, a, h);
     }
     let n = s.probe_size as usize;
     for a in &s.probes {
+        if let (Some(d), Some(p)) = (old.next(), old.next()) { used.extend([d.clone(), p.clone()]); probe(w, s, a, d, p); continue; }
         let len = 6 * n * n * 8;
         let (diffuse, specular) = crate::ibl::filter(&blob[o..o + len], n);
         o += len;
         let mut im = w.resource_mut::<Assets<Image>>();
-        let l = EnvironmentMapLight { diffuse_map: im.add(diffuse), specular_map: im.add(specular), intensity: env::white() * s.boost, ..default() };
-        w.spawn((Owned, Name::new("reflection probe"), LightProbe { falloff: Vec3::splat(0.12), ..default() }, l, Transform::from_translation(a.center).with_scale(a.size)));
+        let (d, p) = (im.add(diffuse), im.add(specular));
+        used.extend([d.clone(), p.clone()]);
+        probe(w, s, a, d, p);
     }
+    let mut k = w.resource_mut::<Kept>();
+    k.0.retain(|x| x.0 != key);
+    k.0.push((key, used));
+    if k.0.len() > 2 { k.0.remove(0); }
     Ok(format!("{tris} triangles, {lights} lights, {} volumes, {} probes in {:.1}s", s.volumes.len(), s.probes.len(), start.elapsed().as_secs_f32()))
+}
+
+fn volume(w: &mut World, s: &Settings, a: &Area, voxels: Handle<Image>) {
+    w.spawn((Owned, Name::new("bounced light"), LightProbe { falloff: Vec3::splat(0.04), ..default() }, IrradianceVolume { voxels, intensity: env::white() * s.boost, ..default() }, Transform::from_translation(a.center).with_scale(a.size)));
+}
+
+fn probe(w: &mut World, s: &Settings, a: &Area, diffuse_map: Handle<Image>, specular_map: Handle<Image>) {
+    w.spawn((Owned, Name::new("reflection probe"), LightProbe { falloff: Vec3::splat(0.12), ..default() }, EnvironmentMapLight { diffuse_map, specular_map, intensity: env::white() * s.boost, ..default() }, Transform::from_translation(a.center).with_scale(a.size)));
 }

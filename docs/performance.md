@@ -3,7 +3,7 @@
 The engine draws on the GPU in large batches, so most scenes need no tuning. These rules matter once a world gets big.
 
 - Measure first: `inspect {performance: true}` runs the scene for a moment and reports the time per frame on processor and graphics card, what costs most (scripts, physics, passes, lights, triangles by model), and what to change.
-- Nothing is compiled during play: before a scene starts, the loading screen builds every model, material, effect, filter and sound that the game's files name in quotes. Names put together in code (`"tree" .. i`) are not found; write the full names once in a list, such as `local kinds = { "tree1", "tree2" }`.
+- Shaders are prepared before play, not during it: before a scene starts, the loading screen builds every model, material, effect, filter and sound that the game's files name in quotes. Names put together in code (`"tree" .. i`) are not found; write the full names once in a list, such as `local kinds = { "tree1", "tree2" }`.
 - What stands behind other things is not drawn; nothing has to be set up for that.
 - Entities with the same model and material are drawn together. Vary with `params`, colours per instance (`e:set` makes a separate material) only where it shows.
 - Use terrain `scatter` for anything placed by the thousand. It streams, and only loads the detail each distance needs.

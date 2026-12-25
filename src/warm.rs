@@ -21,18 +21,30 @@ pub fn plugin(app: &mut App) {
 /// What the shader programs are for, kept only while somebody wants to know.
 pub static NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// How a shader program differs from the one most like it.
+fn change(old: &[String], new: &str) -> String {
+    let parts = |s: &str| -> HashSet<String> { s.split("), ").map(String::from).collect() };
+    let label = new.split(' ').next().unwrap_or("");
+    let n = parts(new);
+    let Some(best) = old.iter().filter(|o| o.starts_with(label)).map(|o| parts(o)).min_by_key(|o| o.symmetric_difference(&n).count()) else { return format!("{label}, the first of its kind") };
+    format!("{label}: now {:?}, was {:?}", n.difference(&best).collect::<Vec<_>>(), best.difference(&n).collect::<Vec<_>>())
+}
+
 fn count(c: Res<PipelineCache>) {
     let n = c.pipelines().count();
     WAITING.store(c.waiting_pipelines().count(), Relaxed);
     if n > KNOWN.swap(n, Relaxed) && (cfg!(test) || std::env::var_os("ULTRA_TIMING").is_some()) {
         use bevy::render::render_resource::PipelineDescriptor as D;
         let mut l = NAMES.lock().unwrap();
+        let first = l.len();
         for p in c.pipelines().skip(l.len()).collect::<Vec<_>>() {
-            l.push(match &p.descriptor {
+            let name = match &p.descriptor {
                 D::RenderPipelineDescriptor(d) => format!("{} {:?} {:?} {:?} {:?}", d.label.as_deref().unwrap_or("?"), d.vertex.shader.id(), d.vertex.shader_defs, d.fragment.as_ref().map(|f| (f.shader.id(), f.targets.iter().flatten().map(|t| t.format).collect::<Vec<_>>())), d.multisample.count),
                 D::ComputePipelineDescriptor(d) => format!("compute {} {:?} {:?}", d.label.as_deref().unwrap_or("?"), d.shader.id(), d.entry_point),
                 _ => "mesh".into(),
-            });
+            };
+            if std::env::var_os("ULTRA_TIMING").is_some() && first > 0 { eprintln!("  new: {}", change(&l, &name)); }
+            l.push(name);
         }
     }
 }
@@ -167,7 +179,7 @@ fn run(w: &mut World) {
         if std::env::var_os("ULTRA_TIMING").is_some() {
             let n = KNOWN.load(Relaxed);
             let mut l = w.resource_mut::<Loader>();
-            if n > l.known { eprintln!("{} shaders prepared during play", n - l.known); for x in NAMES.lock().unwrap().iter().skip(l.known) { eprintln!("  {}", x.chars().take(900).collect::<String>()); } l.known = n; }
+            if n > l.known { eprintln!("{} shaders prepared during play", n - l.known); l.known = n; }
         }
         return;
     }

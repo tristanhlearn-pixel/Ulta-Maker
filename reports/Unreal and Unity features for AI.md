@@ -1,5 +1,7 @@
 # Ultra Maker needs checks and polish next
 
+*Update: all eleven additions listed below, and the plain-text dialogue and quests after them, have been built since this was written. The descriptions of what Ultra Maker lacks are how it was before.*
+
 **Ultra Maker already has most of the big features people praise in Unreal and Unity. What it lacks is mostly the checking and finishing around them.** People choose Unreal for Blueprints (building game logic by joining boxes), for light that updates at once and for very detailed models. They choose Unity for reusable objects, sliders they can move while the game runs, and a huge asset store. When Claude or another AI is connected to either engine, users value one loop most: run the game, read the errors, look at it, fix it. Ultra Maker has that loop, plus live light, weather, cutscenes and multiplayer. I would add three things first: a check for floating or overlapping objects, a loading screen that finishes all graphics preparation before play, and a way to keep changes made while playing. This order is my judgement. I found no survey that ranks individual features, and most sources could only be read as search-engine extracts, not as full pages.
 
 ## People love the features that end a wait
