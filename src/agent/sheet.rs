@@ -17,31 +17,35 @@ fn glyph(c: char) -> u16 {
     }
 }
 
-pub fn label(im: &mut RgbaImage, text: &str) {
-    const K: u32 = 2;
-    let text: String = text.chars().take((im.width() / (4 * K)).saturating_sub(2) as usize).collect();
-    let (w, h) = (text.chars().count() as u32 * 4 * K + 6, 5 * K + 6);
-    for y in 0..h.min(im.height()) {
-        for x in 0..w.min(im.width()) {
-            let p = im.get_pixel_mut(x, y);
-            *p = Rgba([p[0] / 5, p[1] / 5, p[2] / 5, 255]);
-        }
+const K: i32 = 2;
+
+/// Width and height of a line of text with its dark border.
+pub fn extent(text: &str) -> (i32, i32) {
+    (text.chars().count() as i32 * 4 * K + 6, 5 * K + 6)
+}
+
+/// Writes text on a darkened patch.
+pub fn write(im: &mut RgbaImage, x0: i32, y0: i32, text: &str, color: [u8; 3]) {
+    let (w, h) = extent(text);
+    let inside = |im: &RgbaImage, x: i32, y: i32| x >= 0 && y >= 0 && x < im.width() as i32 && y < im.height() as i32;
+    for (x, y) in (y0..y0 + h).flat_map(|y| (x0..x0 + w).map(move |x| (x, y))) {
+        if inside(im, x, y) { let p = im.get_pixel_mut(x as u32, y as u32); *p = Rgba([p[0] / 5, p[1] / 5, p[2] / 5, 255]); }
     }
     for (i, c) in text.chars().enumerate() {
         let g = glyph(c);
-        for r in 0..5 {
-            for k in 0..3 {
-                if g >> (14 - r * 3 - k) & 1 == 1 {
-                    for (dx, dy) in (0..K).flat_map(|a| (0..K).map(move |b| (a, b))) {
-                        let (x, y) = (3 + (i as u32 * 4 + k) * K + dx, 3 + r * K + dy);
-                        if x < im.width() && y < im.height() {
-                            im.put_pixel(x, y, Rgba([255, 255, 255, 255]));
-                        }
-                    }
-                }
+        for (r, k) in (0..5).flat_map(|r| (0..3).map(move |k| (r, k))) {
+            if g >> (14 - r * 3 - k) & 1 == 0 { continue; }
+            for (dx, dy) in (0..K).flat_map(|a| (0..K).map(move |b| (a, b))) {
+                let (x, y) = (x0 + 3 + (i as i32 * 4 + k) * K + dx, y0 + 3 + r * K + dy);
+                if inside(im, x, y) { im.put_pixel(x as u32, y as u32, Rgba([color[0], color[1], color[2], 255])); }
             }
         }
     }
+}
+
+pub fn label(im: &mut RgbaImage, text: &str) {
+    let text: String = text.chars().take((im.width() as i32 / (4 * K) - 2).max(0) as usize).collect();
+    write(im, 0, 0, &text, [255; 3]);
 }
 
 /// Arranges images in a near-square grid.

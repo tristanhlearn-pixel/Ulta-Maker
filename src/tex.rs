@@ -225,10 +225,36 @@ pub fn image(data: Vec<[u8; 4]>, w: u32, h: u32, srgb: bool, clamp: bool) -> Ima
 
 /// Reads a PNG or JPEG into linear floats.
 pub fn load_raw(path: &std::path::Path) -> Result<RawImage, String> {
-    let im = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?.to_rgba8();
+    let im = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Photographed skies are far brighter than white in places.
+    if matches!(im, image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_)) {
+        let im = im.to_rgba32f();
+        return Ok(RawImage { size: uvec2(im.width(), im.height()), data: std::sync::Arc::new(im.pixels().map(|p| p.0).collect()) });
+    }
+    let im = im.to_rgba8();
     let size = uvec2(im.width(), im.height());
     let d = im.pixels().map(|p| { let c = Color::srgba_u8(p[0], p[1], p[2], p[3]).to_linear(); [c.red, c.green, c.blue, c.alpha] }).collect();
     Ok(RawImage { size, data: std::sync::Arc::new(d) })
+}
+
+/// Where the sun stands in a picture of the whole sky: azimuth (0 is -Z, 90 is +X) and elevation in degrees.
+/// None if nothing in it is much brighter than the rest, as under clouds.
+pub fn brightest(im: &RawImage) -> Option<(f32, f32)> {
+    let (w, h) = (im.size.x as usize, im.size.y as usize);
+    let l = |i: usize| { let c = im.data[i]; c[0] * 0.21 + c[1] * 0.72 + c[2] * 0.07 };
+    // Only the upper half can hold the sun.
+    let n = w * (h / 2);
+    if n == 0 { return None; }
+    let (top, sum) = (0..n).fold((0.0f32, 0.0f64), |(m, s), i| (m.max(l(i)), s + l(i).min(10.0) as f64));
+    if top < (sum / n as f64) as f32 * 12.0 { return None; }
+    // The middle of everything nearly as bright, as directions, so that the seam does not matter.
+    let mut d = Vec3::ZERO;
+    for i in (0..n).filter(|i| l(*i) > top * 0.5) {
+        let (a, v) = (((i % w) as f32 + 0.5) / w as f32 * std::f32::consts::TAU - std::f32::consts::PI, ((i / w) as f32 + 0.5) / h as f32 * std::f32::consts::PI);
+        d += vec3(a.sin() * v.sin(), v.cos(), -a.cos() * v.sin());
+    }
+    let d = d.normalize_or(Vec3::Y);
+    Some((d.x.atan2(-d.z).to_degrees().rem_euclid(360.0), d.y.asin().to_degrees()))
 }
 
 /// Draws text into a mask readable by texture code, for signs, stencils and labels.

@@ -31,13 +31,45 @@ impl Edits {
         put(self.change.entry(key.into()).or_insert_with(|| Some(Map::new())).get_or_insert_with(Map::new), field, v);
     }
 
+    /// Remembers where the scene itself puts an object, by which its changes find it again after the
+    /// scene has been rewritten.
+    pub fn place(&mut self, key: &str, was: &Value) {
+        if key.is_empty() || key.starts_with('+') || !was.is_object() { return; }
+        let m = self.change.entry(key.into()).or_insert_with(|| Some(Map::new())).get_or_insert_with(Map::new);
+        m.entry("was").or_insert_with(|| was.clone());
+    }
+
     pub fn remove(&mut self, key: &str) {
         if let Some(i) = key.strip_prefix('+').and_then(|n| n.parse::<usize>().ok()) {
             // Keep the place so later keys stay the same until the scene reloads.
             if i <= self.add.len() { self.add.remove(i - 1); }
         } else if !key.is_empty() {
-            self.change.insert(key.into(), None);
+            let was = self.change.get(key).cloned().flatten().and_then(|m| m.get("was").cloned());
+            self.change.insert(key.into(), was.map(|w| Map::from_iter([("gone".to_string(), json!(true)), ("was".to_string(), w)])));
         }
+    }
+
+    /// The names of what is changed about one object.
+    pub fn about(&self, key: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (k, v) in self.change.get(key).cloned().flatten().into_iter().flatten() {
+            match (&*k, v) {
+                ("was" | "gone", _) => {}
+                (_, Value::Object(m)) if !m.contains_key("vec3") => out.extend(m.into_iter().map(|(a, v)| match v { Value::Object(b) if k == "scripts" => b.keys().cloned().collect::<Vec<_>>().join(", "), _ => a })),
+                _ => out.push(k),
+            }
+        }
+        out
+    }
+
+    /// Moves what is changed about one object into the master it was made from; its place stays its own.
+    pub fn to_master(&mut self, key: &str, master: &mut Map<String, Value>) -> bool {
+        let Some(Some(m)) = self.change.get_mut(key) else { return false };
+        let mine = ["pos", "rot", "name", "was", "gone"];
+        let go: Vec<String> = m.keys().filter(|k| !mine.contains(&k.as_str())).cloned().collect();
+        for k in &go { let v = m.remove(k).unwrap(); blend(master.entry(k.clone()).or_insert(Value::Null), v); }
+        if m.keys().all(|k| k == "was") { self.change.remove(key); }
+        !go.is_empty()
     }
 
     pub fn from_json(v: &Value) -> Edits {
@@ -63,6 +95,14 @@ impl Edits {
             s += "\t},\n";
         }
         s + "}\n"
+    }
+}
+
+/// Tables are merged, anything else is replaced.
+fn blend(old: &mut Value, new: Value) {
+    match (old, new) {
+        (Value::Object(a), Value::Object(b)) if !b.contains_key("vec3") => for (k, v) in b { blend(a.entry(k).or_insert(Value::Null), v); },
+        (a, b) => *a = b,
     }
 }
 
@@ -145,5 +185,18 @@ mod tests {
         let v: mlua::Value = lua.load(e.to_luau()).eval().unwrap();
         let back = Edits::from_json(&from_lua(&v));
         assert!(back == e, "{}\n{}", e.to_luau(), back.to_luau());
+    }
+
+    #[test]
+    fn changes_go_to_the_master_but_places_stay() {
+        let mut e = Edits::default();
+        e.place("crate#2", &vec3(bevy::math::Vec3::ONE));
+        e.set("crate#2", "pos", vec3(bevy::math::vec3(1.0, 2.0, 3.0)));
+        e.set("crate#2", "scripts.spin.speed", json!(4));
+        e.set("crate#2", "material", json!("lava"));
+        let mut m = json!({"scripts": {"spin": {"axis": 1}, "other": {}}, "material": "gold"}).as_object().unwrap().clone();
+        assert!(e.to_master("crate#2", &mut m));
+        assert_eq!(Value::Object(m), json!({"scripts": {"spin": {"axis": 1, "speed": 4}, "other": {}}, "material": "lava"}));
+        assert_eq!(e.about("crate#2"), ["pos"]);
     }
 }

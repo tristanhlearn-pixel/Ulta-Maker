@@ -8,6 +8,7 @@ mod camera;
 mod edits;
 mod hub;
 mod link;
+mod logic;
 mod modeler;
 mod panels;
 mod theme;
@@ -41,6 +42,7 @@ pub enum Bottom {
     Assets,
     Console,
     Assistant,
+    Logic,
 }
 
 pub struct Exporting {
@@ -66,6 +68,18 @@ pub struct NewAsset {
     kind: &'static str,
     name: String,
     error: String,
+}
+
+/// Something changed while the game ran, which goes with the game unless the user keeps it.
+#[derive(Clone)]
+pub struct Tried {
+    key: String,
+    was: Value,
+    /// What the user reads: `buggy: speed 12 > 15`.
+    text: String,
+    field: String,
+    value: Value,
+    on: bool,
 }
 
 #[derive(Resource)]
@@ -99,6 +113,13 @@ pub struct Studio {
     saved: Edits,
     undo: Vec<Edits>,
     redo: Vec<Edits>,
+    tried: Vec<Tried>,
+    logic: logic::Logic,
+    /// What the scene calls its objects: crate#3.
+    names: HashMap<Entity, String>,
+    named: Option<Instant>,
+    /// The game has stopped, and the user is asked which of them to keep.
+    keeping: bool,
     env: Vec<(&'static str, &'static str, f32, f32, f32)>,
     // Assets
     assets: assets::Browser,
@@ -219,6 +240,14 @@ pub enum Act {
     Shaped(bool),
     /// Drops unsaved changes.
     Forget,
+    /// Keeps the place the running game has moved the selection to.
+    KeepPlace,
+    /// Keeps what is ticked of the things tried while playing, or none.
+    Keep(bool),
+    /// Undoes everything changed by hand on the selection.
+    Reset,
+    /// Gives the changes of the selection to everything made from the same prefab.
+    Master,
 }
 
 pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<String>) {
@@ -232,7 +261,7 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
     ];
     app.insert_resource(Studio {
         root: root.into(), page: Page::Hub, games: hub::cards(root), game: None, scene, scenes: vec![], playing: false, fly: true, tucked: vec![], before_play: None, selected: None, before: None, about: Value::Null, filter: String::new(), bottom: Bottom::Assets, show_ui: true,
-        code: String::new(), history: vec![], back: 0, log: vec![], unread: 0, edits: Edits::default(), saved: Edits::default(), undo: vec![], redo: vec![], env,
+        code: String::new(), history: vec![], back: 0, log: vec![], unread: 0, edits: Edits::default(), saved: Edits::default(), undo: vec![], redo: vec![], tried: vec![], logic: Default::default(), names: HashMap::new(), named: None, keeping: false, env,
         assets: Default::default(), tabs: vec![], tab: 0, thumbs: HashMap::new(), old_thumbs: HashMap::new(), worker: worker::Worker::new(root), assistant: assistant::Assistant::new(), modeler: None, connect: hub::Connect::new(root), exporting: None, new_game: None, new_asset: None, leave: None, toast: None,
         over_view: false, dragging: false, quit: false, pivot_dist: 10.0, fly_speed: 8.0, frame: None, view: egui::Rect::NOTHING, blocked: false, typing: false, held: false, picture: None, next: None, newest: None, checked: Instant::now(), frame_ms: 16.0, styled: false,
     });
@@ -254,7 +283,7 @@ pub fn install(app: &mut App, root: &Path, game: Option<String>, scene: Option<S
         app.add_systems(Last, move |w: &mut World, mut n: Local<u32>| { *n += 1; if *n == 5 { act(w, Act::Open(g.clone())); } });
     }
     app.add_systems(EguiPrimaryContextPass, draw);
-    app.add_systems(Update, (quitting, keys, hands, camera::fly, modeler::run, modeler::lines, pick, link::serve, watch, record, assets::collect).chain());
+    app.add_systems(Update, (quitting, keys, hands, camera::fly, modeler::run, modeler::lines, pick, link::serve, watch, record, logic::refresh, naming, assets::collect).chain());
     app.init_resource::<RealInput>().init_schedule(CursorBack);
     app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_after(PostUpdate, CursorBack);
     app.add_systems(CursorBack, (cursor_out, view_setup).chain());
@@ -291,7 +320,7 @@ fn draw(world: &mut World, params: &mut bevy::ecs::system::SystemState<EguiConte
         }
         hub::dialogs(s, &ctx, &mut acts);
         hub::connecting(s, &ctx);
-        s.blocked = s.connect.open || s.exporting.is_some() || s.new_game.is_some() || s.new_asset.is_some() || s.leave.is_some() || egui::Popup::is_any_open(&ctx);
+        s.blocked = s.keeping || s.connect.open || s.exporting.is_some() || s.new_game.is_some() || s.new_asset.is_some() || s.leave.is_some() || egui::Popup::is_any_open(&ctx);
         s.typing = ctx.egui_wants_keyboard_input();
     });
     for a in acts { act(world, a); }
@@ -365,8 +394,7 @@ fn act(world: &mut World, a: Act) {
         Act::Select(e) => select(world, e),
         Act::Move(e, t) => { if let Some(mut x) = world.get_mut::<Transform>(e) { *x = t; } }
         Act::Field(f, v, code) => {
-            let key = key_of(world);
-            { let mut s = world.resource_mut::<Studio>(); s.step(); s.edits.set(&key, &f, v.clone()); }
+            note(world, &f, &v, None);
             let Some(e) = world.resource::<Studio>().selected else { return };
             // The definition follows, so the panel and a copy of the object show the new value.
             let note = format!("local e = world.byId({}) if not e then return nil end {code}", e.to_bits());
@@ -375,13 +403,19 @@ fn act(world: &mut World, a: Act) {
             describe(world);
         }
         Act::Env(k, v) => {
-            { let mut s = world.resource_mut::<Studio>(); if s.env_changed(k) { s.step(); } s.edits.env.insert(k.into(), json!((v as f64 * 10000.0).round() / 10000.0)); }
+            {
+                let mut s = world.resource_mut::<Studio>();
+                let n = json!((v as f64 * 10000.0).round() / 10000.0);
+                if s.playing { s.try_out(Tried { key: "env".into(), was: Value::Null, text: format!("scene: {k}"), field: k.into(), value: n, on: true }); }
+                else { if s.env_changed(k) { s.step(); } s.edits.env.insert(k.into(), n); }
+            }
             if let Err(e) = exec(world, &format!("world.env({{ {k} = {v} }})")) { world.resource_mut::<Studio>().say("error", e); }
         }
         Act::Remove => {
             let Some(e) = world.resource::<Studio>().selected else { return };
             let key = key_of(world);
-            { let mut s = world.resource_mut::<Studio>(); s.step(); s.edits.remove(&key); }
+            let was = was_of(world);
+            { let mut s = world.resource_mut::<Studio>(); s.step(); s.edits.place(&key, &was); s.edits.remove(&key); }
             let _ = exec(world, &format!("world.byId({}):destroy()", e.to_bits()));
             select(world, None);
             if key.starts_with('+') { refresh_keys(world); }
@@ -417,7 +451,7 @@ fn act(world: &mut World, a: Act) {
             let fresh = !world.resource::<Studio>().playing;
             if fresh {
                 let from = world.query_filtered::<&Transform, With<MainCamera>>().single(world).ok().copied();
-                let c = { let mut s = world.resource_mut::<Studio>(); s.before_play = from; s.scene.clone() };
+                let c = { let mut s = world.resource_mut::<Studio>(); s.before_play = from; s.tried.clear(); s.scene.clone() };
                 load(world, c, true);
             }
             let mut s = world.resource_mut::<Studio>();
@@ -432,6 +466,50 @@ fn act(world: &mut World, a: Act) {
             let (c, from) = { let mut s = world.resource_mut::<Studio>(); (s.scene.clone(), s.before_play.take()) };
             // Back to where the user was looking from.
             if let Some(from) = from && let Ok(mut t) = world.query_filtered::<&mut Transform, With<MainCamera>>().single_mut(world) { *t = from; }
+            load(world, c, true);
+            let mut s = world.resource_mut::<Studio>();
+            s.keeping = !s.tried.is_empty();
+        }
+        Act::KeepPlace => {
+            let Some(t) = world.resource::<Studio>().selected.and_then(|e| world.get::<Transform>(e).copied()) else { return };
+            let (y, x, z) = t.rotation.to_euler(EulerRot::YXZ);
+            note(world, "pos", &edits::vec3(t.translation), None);
+            note(world, "rot", &edits::vec3(vec3(x.to_degrees(), y.to_degrees(), z.to_degrees())), None);
+            world.resource_mut::<Studio>().toast("Its place will be kept when you stop", true);
+        }
+        Act::Keep(yes) => {
+            let mut s = world.resource_mut::<Studio>();
+            s.keeping = false;
+            let l: Vec<Tried> = std::mem::take(&mut s.tried).into_iter().filter(|t| yes && t.on).collect();
+            if l.is_empty() { return; }
+            s.step();
+            for t in &l { if t.key == "env" { s.edits.env.insert(t.field.clone(), t.value.clone()); } else { s.edits.place(&t.key, &t.was); s.edits.set(&t.key, &t.field, t.value.clone()); } }
+            s.toast(format!("Kept {} change{}", l.len(), if l.len() == 1 { "" } else { "s" }), true);
+            let c = s.scene.clone();
+            load(world, c, true);
+        }
+        Act::Reset => {
+            let key = key_of(world);
+            let mut s = world.resource_mut::<Studio>();
+            if !s.edits.change.contains_key(&key) { return; }
+            s.step();
+            s.edits.change.remove(&key);
+            let c = s.scene.clone();
+            load(world, c, true);
+        }
+        Act::Master => {
+            let key = key_of(world);
+            let what = world.resource::<Studio>().about["prefab"].as_str().unwrap_or("").to_string();
+            let old = script::exec(world, &format!("return __engine.edits(\"prefabs\", {}) ~= nil", edits::quote(&what)), Duration::from_secs(5)).is_ok_and(|t| t == "true");
+            let mut m = if old { match value(world, &format!("return __engine.edits(\"prefabs\", {})", edits::quote(&what))) { Ok(Value::Object(m)) => m, _ => Default::default() } } else { Default::default() };
+            let mut s = world.resource_mut::<Studio>();
+            s.step();
+            if !s.edits.to_master(&key, &mut m) { s.undo.pop(); return; }
+            let Some(f) = s.game.as_ref().map(|g| s.root.join("games").join(g).join("prefabs").join(format!("{what}.edits.luau"))) else { return };
+            let text = format!("-- Changes made by hand to every {what}, laid over prefabs/{what}.luau. Safe to edit or merge into it.\nreturn {}\n", edits::luau(&Value::Object(m)));
+            if let Err(e) = std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::write(&f, text)) { s.toast(format!("Could not save: {e}"), false); return; }
+            s.toast(format!("Every {what} has this now"), true);
+            let c = s.scene.clone();
             load(world, c, true);
         }
         Act::Edit(id) => {
@@ -459,6 +537,8 @@ fn act(world: &mut World, a: Act) {
         Act::AddHere(mut d) => { let p = ahead(world) + Vec3::Y * 2.0; d["pos"] = edits::vec3(p); act(world, Act::Add(d)); }
         Act::Value(i, k, v) => {
             let Some(e) = world.resource::<Studio>().selected else { return };
+            let n = world.resource::<Studio>().about["scripts"].as_array().into_iter().flatten().find(|s| s["index"] == json!(i)).and_then(|s| s["name"].as_str().map(String::from)).unwrap_or_default();
+            if !n.is_empty() && n != "inline" { note(world, &format!("scripts.{n}.{k}"), &v, Some(&k)); }
             if let Err(e) = exec(world, &format!("world._setScript({}, {i}, {}, {})", e.to_bits(), edits::quote(&k), edits::luau(&v))) { world.resource_mut::<Studio>().say("error", e); }
             describe(world);
         }
@@ -515,6 +595,30 @@ fn act(world: &mut World, a: Act) {
             pause(world, false);
         }
         Act::Forget => { let mut s = world.resource_mut::<Studio>(); s.edits = s.saved.clone(); s.tabs.clear(); s.tab = 0; }
+    }
+}
+
+impl Studio {
+    /// Remembers a change made while playing; a later one of the same kind takes its place.
+    fn try_out(&mut self, t: Tried) {
+        match self.tried.iter_mut().find(|x| x.key == t.key && x.field == t.field) { Some(x) => *x = t, None => self.tried.push(t) }
+    }
+}
+
+/// Remembers a change to the selection: for good, or until the game stops if it is running.
+fn note(world: &mut World, field: &str, v: &Value, short: Option<&str>) {
+    let (key, was) = (key_of(world), was_of(world));
+    let mut s = world.resource_mut::<Studio>();
+    if key.is_empty() { s.toast("A script made this, so changes to it are not kept", false); return; }
+    if s.playing {
+        let name = s.about["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(&key).to_string();
+        let words = match v { Value::Object(m) if m.contains_key("vec3") => m["vec3"].as_array().into_iter().flatten().map(|x| format!("{:.2}", x.as_f64().unwrap_or(0.0))).collect::<Vec<_>>().join(", "), Value::String(t) => t.clone(), Value::Number(n) => format!("{}", (n.as_f64().unwrap_or(0.0) * 1000.0).round() / 1000.0), v => v.to_string() };
+        let label = short.unwrap_or(match field { "pos" => "place", "rot" => "rotation", f => f });
+        s.try_out(Tried { text: format!("{name}: {label} = {words}"), key, was, field: field.into(), value: v.clone(), on: true });
+    } else {
+        s.step();
+        s.edits.place(&key, &was);
+        s.edits.set(&key, field, v.clone());
     }
 }
 
@@ -635,6 +739,12 @@ fn key_of(world: &mut World) -> String {
     value(world, &format!("return rawget(world.byId({}) or {{}}, \"_key\") or \"\"", e.to_bits())).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
 }
 
+/// Where the scene itself puts the selected entity, before any change by hand.
+fn was_of(world: &mut World) -> Value {
+    let Some(e) = world.resource::<Studio>().selected else { return Value::Null };
+    value(world, &format!("return rawget(world.byId({}) or {{}}, \"_was\")", e.to_bits())).unwrap_or(Value::Null)
+}
+
 /// After an added thing is removed, those behind it move up by one.
 fn refresh_keys(world: &mut World) {
     let _ = exec(world, "local l = {} for _, e in world.all() do local k = rawget(e, \"_key\") if k and string.sub(k, 1, 1) == \"+\" then table.insert(l, e) end end table.sort(l, function(a, b) return tonumber(string.sub(a._key, 2)) < tonumber(string.sub(b._key, 2)) end) for i, e in l do rawset(e, \"_key\", \"+\" .. i) end return nil");
@@ -698,6 +808,19 @@ fn load(world: &mut World, scene: Option<String>, keep: bool) {
     if !was.is_empty() && let Ok(v) = value(world, &format!("for _, e in world.all() do if rawget(e, \"_key\") == {} then return e.id end end return nil", edits::quote(&was))) && let Some(id) = v.as_f64() { select(world, Entity::try_from_bits(id as u64)); }
 }
 
+/// Reads the scene's own names for its objects now and then, for the list of them.
+fn naming(world: &mut World) {
+    let s = world.resource::<Studio>();
+    if s.page != Page::Edit || s.named.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) { return; }
+    let l = value(world, "return world._placed()").ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    let all: Vec<(Entity, String)> = l.split(";;").filter_map(|l| { let mut f = l.split("||"); Some((Entity::try_from_bits(f.next()?.parse().ok()?)?, f.next()?.to_string())) }).collect();
+    // A number only helps where there are several.
+    let several: std::collections::HashSet<String> = all.iter().filter(|x| !x.1.ends_with("#1")).filter_map(|x| x.1.rsplit_once('#').map(|p| p.0.to_string())).collect();
+    let mut s = world.resource_mut::<Studio>();
+    s.names = all.into_iter().map(|(e, n)| { let n = match n.rsplit_once('#') { Some((a, _)) if !several.contains(a) => a.to_string(), Some((a, b)) => format!("{a} {b}"), None => n }; (e, n) }).collect();
+    s.named = Some(Instant::now());
+}
+
 /// The player's weapon stays out of the picture while the camera is the user's.
 fn hands(world: &mut World) {
     let s = world.resource::<Studio>();
@@ -739,7 +862,7 @@ fn restore(world: &mut World, was: Edits) {
         if now.change.get(k) == was.change.get(k) { continue; }
         let (a, b) = (part(now.change.get(k)), part(was.change.get(k)));
         for f in a.keys().chain(b.keys()) {
-            if a.get(f) == b.get(f) { continue; }
+            if a.get(f) == b.get(f) || f == "was" { continue; }
             match (["pos", "rot", "scale"].contains(&f.as_str()), a.get(f)) { (true, Some(v)) => code += &format!("m[{}] = {{ {f} = {} }} ", edits::quote(k), edits::luau(v)), _ => simple = false }
         }
     }
@@ -808,6 +931,7 @@ fn keys(world: &mut World) {
         if ctrl && hit(KeyCode::KeyZ) { a.push(if shift { Act::Redo } else { Act::Undo }); }
         if ctrl && hit(KeyCode::KeyY) { a.push(Act::Redo); }
         if ctrl && hit(KeyCode::KeyD) { a.push(Act::Duplicate); }
+        if playing && !ctrl && hit(KeyCode::KeyK) { a.push(Act::KeepPlace); }
         if hit(KeyCode::Delete) || hit(KeyCode::Backspace) { a.push(Act::Remove); }
         if hit(KeyCode::Escape) { a.push(Act::Select(None)); }
         if !ctrl && !look {
@@ -856,15 +980,24 @@ fn pick(world: &mut World) {
 /// Finished drags become edits.
 fn record(world: &mut World) {
     let s = world.resource::<Studio>();
-    if s.playing || world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left) { return; }
+    // In a running game things move by themselves; while it is paused only the user moves them.
+    if s.playing && world.resource::<Running>().0 || world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left) { return; }
+    let playing = s.playing;
     let (Some(e), Some(b)) = (s.selected, s.before) else { return };
     let Some(t) = world.get::<Transform>(e).copied() else { select(world, None); return };
     if t == b { return; }
-    let key = key_of(world);
+    world.resource_mut::<Studio>().before = Some(t);
+    if playing {
+        if t.translation != b.translation { note(world, "pos", &edits::vec3(t.translation), None); }
+        if t.rotation != b.rotation { let (y, x, z) = t.rotation.to_euler(EulerRot::YXZ); note(world, "rot", &edits::vec3(vec3(x.to_degrees(), y.to_degrees(), z.to_degrees())), None); }
+        if t.scale != b.scale { note(world, "scale", &edits::vec3(t.scale), None); }
+        return;
+    }
+    let (key, was) = (key_of(world), was_of(world));
     let mut s = world.resource_mut::<Studio>();
-    s.before = Some(t);
     if key.is_empty() { s.toast("A script made this, so the move will not be kept", false); return; }
     s.step();
+    s.edits.place(&key, &was);
     if t.translation != b.translation { s.edits.set(&key, "pos", edits::vec3(t.translation)); }
     if t.rotation != b.rotation { let (y, x, z) = t.rotation.to_euler(EulerRot::YXZ); s.edits.set(&key, "rot", edits::vec3(vec3(x.to_degrees(), y.to_degrees(), z.to_degrees()))); }
     if t.scale != b.scale { s.edits.set(&key, "scale", edits::vec3(t.scale)); }

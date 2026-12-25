@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// Folder, what one is called, and whether it can be drawn on its own.
-pub const KINDS: [(&str, &str, bool); 12] = [
+pub const KINDS: [(&str, &str, bool); 14] = [
     ("models", "Model", true), ("materials", "Material", true), ("textures", "Texture", true), ("fx", "Effect", true), ("prefabs", "Prefab", true), ("scripts", "Script", false), ("scenes", "Scene", false),
-    ("post", "Screen effect", false), ("sounds", "Sound", true), ("anims", "Animation", false), ("terrains", "Terrain", false), ("lib", "Shared code", false),
+    ("post", "Screen effect", false), ("sounds", "Sound", true), ("anims", "Animation", false), ("terrains", "Terrain", false), ("brains", "Behaviour", false), ("feel", "Game feel", false), ("lib", "Shared code", false),
 ];
 
 #[derive(Clone)]

@@ -45,7 +45,7 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
     if headless {
         plugins = plugins.disable::<bevy::winit::WinitPlugin>().disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
     }
-    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, crate::live::plugin, crate::sim::plugin, crate::post::plugin, crate::fx::plugin, crate::terrain::plugin, crate::audio::plugin, crate::ui::plugin, script::plugin)).init_resource::<crate::nav::Navs>().insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
+    app.add_plugins(plugins).add_plugins((mat::UltraMaterialPlugin, env::plugin, crate::live::plugin, crate::warm::plugin, crate::sim::plugin, crate::post::plugin, crate::fx::plugin, crate::terrain::plugin, crate::audio::plugin, crate::ui::plugin, script::plugin)).init_resource::<crate::nav::Navs>().insert_resource(Root(root.into())).insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(TICK)));
     app.add_plugins((bevy::pbr::wireframe::WireframePlugin::default(), avian3d::prelude::PhysicsDebugPlugin));
     show_colliders(app.world_mut(), false);
     app.add_systems(PostUpdate, env::follow_camera.before(bevy::transform::TransformSystems::Propagate));
@@ -65,9 +65,6 @@ pub fn build(mode: Mode, root: &Path, title: &str) -> App {
 pub fn show_colliders(w: &mut World, on: bool) {
     w.resource_mut::<GizmoConfigStore>().config_mut::<avian3d::prelude::PhysicsGizmos>().0.enabled = on;
 }
-
-#[derive(Component)]
-struct Loading;
 
 /// Where `world.save` keeps its files.
 #[derive(Resource, Clone)]
@@ -120,29 +117,7 @@ pub fn run_studio(root: &Path, game: Option<String>, scene: Option<String>) {
 
 fn start(root: &Path, game: String, scene: Option<String>, bundle: Option<(std::path::PathBuf, std::path::PathBuf)>) {
     let mut app = build(Mode::Window, root, &game);
-    // Building a level can take a while the first time, so the window says so before it starts.
-    let title = game.to_uppercase();
-    app.add_systems(Startup, move |mut c: Commands| {
-        c.spawn((Loading, Node { width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column, row_gap: px(14), ..default() }, BackgroundColor(Color::BLACK), GlobalZIndex(i32::MAX)))
-            .with_children(|p| {
-                p.spawn((Text::new(title.clone()), TextFont { font_size: FontSize::Px(44.0), ..default() }, TextColor(Color::srgb(0.9, 0.9, 0.88))));
-                p.spawn((Text::new("Loading. The first start builds everything and takes longest."), TextFont { font_size: FontSize::Px(17.0), ..default() }, TextColor(Color::srgb(0.55, 0.55, 0.53))));
-            });
-    });
-    app.add_systems(Last, move |w: &mut World, mut frame: Local<u32>| {
-        *frame += 1;
-        // A few frames get the text onto the screen.
-        if *frame == 6 {
-            if let Err(e) = script::load_game(w, &game, scene.as_deref()) {
-                logs::push("error", e);
-            }
-            // The seconds spent loading are not part of the game.
-            w.resource_mut::<Time<Real>>().update();
-        } else if *frame == 9 {
-            let old: Vec<Entity> = w.query_filtered::<Entity, With<Loading>>().iter(w).collect();
-            old.into_iter().for_each(|e| { w.despawn(e); });
-        }
-    });
+    crate::warm::install(&mut app, crate::warm::Loader::new(game, scene));
     let log = bundle.map(|(saves, log)| { app.insert_resource(Saves(saves)); log });
     app.add_systems(Last, move || {
         for l in logs::drain() {

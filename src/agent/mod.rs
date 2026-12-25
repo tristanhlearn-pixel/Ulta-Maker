@@ -2,9 +2,13 @@
 //! always including anything that went wrong meanwhile.
 pub mod docs;
 pub mod files;
+pub mod find;
+mod review;
 pub mod history;
 pub mod mcp;
 mod perf;
+pub mod place;
+mod marks;
 pub mod sheet;
 
 use crate::app::{Engine, Root, TICK};
@@ -110,6 +114,12 @@ struct Look {
     /// One small picture, for the asset browser.
     #[serde(default)]
     thumb: bool,
+    /// Writes the names of things onto the picture.
+    #[serde(default)]
+    names: bool,
+    /// Lays a metre grid on the ground.
+    #[serde(default)]
+    grid: bool,
 }
 
 #[derive(Deserialize)]
@@ -268,6 +278,7 @@ impl Session {
         if a.shot {
             let k = settle(e, false);
             let im = e.capture(uvec2(960, 540), k)?;
+            r.line(marks::light(&im));
             r.images.push(sheet::encode(im));
         }
         Ok(())
@@ -357,7 +368,10 @@ impl Session {
             if let Some(v) = &s.shot {
                 let l = v.as_str().map_or(format!("{t:.1}s"), |l| format!("{t:.1}s {l}"));
                 let k = settle(e, false);
-                shots.push((l, e.capture(size, k)?));
+                let im = e.capture(size, k)?;
+                let seen = marks::light(&im);
+                if seen.contains(" - ") { r.line(format!("[{t:6.2}s] picture \"{l}\": {seen}")); }
+                shots.push((l, im));
             }
         }
         r.line(format!("played {t:.2}s of game time in {:.1}s{}", start.elapsed().as_secs_f32(), if fails > 0 { format!("; {fails} check(s) FAILED") } else { String::new() }));
@@ -420,20 +434,37 @@ impl Session {
         };
         let size = a.size.map_or(if views.len() > 1 { uvec2(640, 400) } else { uvec2(960, 540) }, UVec2::from);
         let mode = Mode::set(e, a.mode.as_deref())?;
-        let shots = render_views(e, &views, bounds, size, a.high, a.distance);
+        let m = marks::Marks { names: a.names, grid: a.grid };
+        let near = match (&bounds, &views[0]) { (Some(b), _) => (b.0 + b.1) * 0.5, (_, View::At { look, .. }) => Vec3::from(*look), _ => { let w = e.world(); w.query_filtered::<&Transform, With<MainCamera>>().single(w).map_or(Vec3::ZERO, |t| t.translation) } };
+        let shots = marks::begin(e, m, near).and_then(|_| marked_views(e, &views, bounds, size, a.high, a.distance, m));
+        marks::end(e, m);
         mode.restore(e);
-        r.sheet(shots?);
+        let shots = shots?;
+        for (l, im, seen) in &shots { r.line(format!("{}{seen}", if l.is_empty() { String::new() } else { format!("{l}: ") })); let _ = im; }
+        r.sheet(shots.into_iter().map(|(l, i, _)| (l, i)).collect());
         Ok(())
     }
 
     fn inspect(&mut self, a: Value, r: &mut Reply) -> Out {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct A { game: Option<String>, scene: Option<String>, entity: Option<String>, asset: Option<String>, tag: Option<String>, near: Option<[f32; 4]>, #[serde(default)] all: bool, #[serde(default)] performance: bool, size: Option<[u32; 2]> }
+        struct A { game: Option<String>, scene: Option<String>, entity: Option<String>, asset: Option<String>, tag: Option<String>, near: Option<[f32; 4]>, #[serde(default)] all: bool, #[serde(default)] performance: bool, #[serde(default)] placement: bool, logic: Option<Value>, size: Option<[u32; 2]> }
         let a: A = args(a)?;
         let e = self.open(a.game, a.scene, false, r)?;
         if a.performance { let small = e.world().resource::<EnvState>().fast; return perf::report(e, a.size.map_or(if small { uvec2(640, 360) } else { uvec2(1920, 1080) }, UVec2::from), r); }
         let w = e.world();
+        if let Some(l) = a.logic {
+            // `true` for all of it, a name for one thing in detail.
+            let name = l.as_str().or(a.entity.as_deref()).map_or("nil".into(), |n| format!("{n:?}"));
+            r.line(script::exec(w, &format!("world._logicText({name})"), Duration::from_secs(10))?.trim_matches('"').replace("\\n", "\n"));
+            return Ok(());
+        }
+        if a.placement {
+            let l = place::report(w, 40);
+            if l.is_empty() { r.line("everything stands on something, and nothing is stuck in anything else"); }
+            for l in l { r.line(l); }
+            return Ok(());
+        }
         if let Some(id) = a.asset {
             let (kind, name) = id.split_once('/').ok_or("`asset` looks like \"models/tree\"")?;
             if kind == "models" || kind == "files" {
@@ -457,7 +488,7 @@ impl Session {
     fn project(&mut self, a: Value, r: &mut Reply) -> Out {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct A { action: String, game: Option<String>, template: Option<String>, to: Option<u32>, path: Option<String> }
+        struct A { action: String, game: Option<String>, template: Option<String>, to: Option<u32>, path: Option<String>, text: Option<String>, kind: Option<String>, id: Option<String>, size: Option<String>, steps: Option<Vec<Value>> }
         let a: A = args(a)?;
         match a.action.as_str() {
             "list" => {
@@ -488,6 +519,11 @@ impl Session {
                 Ok(())
             }
             "check" => self.check(a.game, r),
+            "review" => review::run(self, a.game, a.steps, r),
+            "find" | "get" => {
+                let g = a.game.or_else(|| self.game.clone()).or_else(|| self.only_game()).filter(|g| self.root.join("games").join(g).is_dir());
+                find::op(&self.root, &a.action, g.map(|g| self.root.join("games").join(g)), a.text, a.kind, a.id, a.size, r)
+            }
             "history" | "restore" => {
                 let g = a.game.or_else(|| self.game.clone()).or_else(|| self.only_game()).ok_or("say which `game`")?;
                 if a.action == "history" {
@@ -502,7 +538,7 @@ impl Session {
                 r.line(if l.is_empty() { format!("nothing differs from state {to}") } else { format!("back to state {to}: {}", l.join(" ")) });
                 Ok(())
             }
-            k => Err(format!("unknown action \"{k}\". Use list, new, check, history or restore")),
+            k => Err(format!("unknown action \"{k}\". Use list, new, check, review, find, get, history or restore")),
         }
     }
 
@@ -511,7 +547,7 @@ impl Session {
         let e = self.open(game, None, true, r)?;
         let (mut ok, mut bad) = (0, 0);
         let dir = e.world().resource::<script::Game>().dir.clone();
-        for kind in ["textures", "materials", "models", "prefabs", "anims", "scripts", "fx", "sounds", "terrains", "sequences", "animators", "ui", "scenes"] {
+        for kind in ["textures", "materials", "models", "prefabs", "anims", "scripts", "fx", "sounds", "terrains", "sequences", "animators", "brains", "feel", "talks", "quests", "lang", "ui", "scenes"] {
             let mut own = Vec::new();
             tree(&dir.join(kind), &dir.join(kind), &mut own);
             for f in own.iter().filter_map(|f| f.strip_suffix(".luau")) {
@@ -538,6 +574,9 @@ impl Session {
         let _ = script::exec(w, "for _, e in world.all() do if e.name == '__check' then e:destroy() end end", Duration::from_secs(5));
         w.entity_mut(cam).insert(old);
         show_all(w, hidden);
+        let wrong = place::report(e.world(), 12);
+        if !wrong.is_empty() { r.line("placement in the first scene (give a thing `floating = true` if it belongs in the air):"); }
+        for l in wrong { r.line(format!("  {l}")); }
         r.line(format!("{ok} files load, {bad} fail"));
         if !mats.is_empty() { r.images.push(sheet::encode(im)); }
         r.error = bad > 0;
@@ -687,6 +726,11 @@ fn direction(n: &str) -> Option<Vec3> {
 }
 
 fn render_views(e: &mut Engine, views: &[View], bounds: Option<(Vec3, Vec3)>, size: UVec2, high: bool, distance: Option<f32>) -> Result<Vec<(String, RgbaImage)>, String> {
+    Ok(marked_views(e, views, bounds, size, high, distance, default())?.into_iter().map(|(l, i, _)| (l, i)).collect())
+}
+
+/// The same with names or a grid on them, and with words about where from and how bright.
+fn marked_views(e: &mut Engine, views: &[View], bounds: Option<(Vec3, Vec3)>, size: UVec2, high: bool, distance: Option<f32>, m: marks::Marks) -> Result<Vec<(String, RgbaImage, String)>, String> {
     let w = e.world();
     let cam = w.query_filtered::<Entity, With<MainCamera>>().single(w).map_err(|e| e.to_string())?;
     let (old, old_p) = (*w.get::<Transform>(cam).unwrap(), w.get::<Projection>(cam).unwrap().clone());
@@ -710,7 +754,12 @@ fn render_views(e: &mut Engine, views: &[View], bounds: Option<(Vec3, Vec3)>, si
                 Some(t) => { w.entity_mut(cam).insert((t, Projection::Perspective(PerspectiveProjection { fov: 45f32.to_radians(), near: 0.01, far: 20_000.0, ..default() }))); }
                 None => { w.entity_mut(cam).insert((old, old_p.clone())); }
             }
-            out.push((label, e.capture(size, k)?));
+            let mut im = e.capture(size, k)?;
+            let w = e.world();
+            let tf = world_api::world_tf(w, cam);
+            let seen = format!("camera at {} facing {}; {}", vec3s(tf.translation.into()), vec3s((tf.matrix3 * bevy::math::Vec3A::NEG_Z).into()), marks::light(&im));
+            marks::draw(e, m, &mut im);
+            out.push((label, im, seen));
         }
         Ok(())
     };

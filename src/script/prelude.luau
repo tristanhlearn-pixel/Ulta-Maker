@@ -236,6 +236,8 @@ function world._addScript(e, name, params)
 		end
 		s[k] = v
 	end
+	local mine = (rawget(e, "_values") or {})[s._name] or {}
+	for k, v in mine do if def.params and def.params[k] ~= nil then s[k] = v end end
 	if not rawget(e, "_scripts") then rawset(e, "_scripts", {}) end
 	table.insert(e._scripts, s)
 	table.insert(scripts, s)
@@ -243,31 +245,87 @@ function world._addScript(e, name, params)
 		local ok, r = pcall(s.start, s)
 		if not ok then s._dead = true error(`{label} start: {E.errorText(r)}`, 0) end
 	end
+	for k, v in mine do if not def.params or def.params[k] == nil then s[k] = v end end
 	return s
 end
 
 ---------------------------------------------------------------- spawning
-local spawnKeys = set("name", "tags", "model", "params", "material", "pos", "rot", "scale", "parent", "body", "light", "script", "scripts", "children", "play", "shadows", "cull", "visible", "data", "fx", "sound", "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim", "prefab", "movable", "set")
+local spawnKeys = set("name", "tags", "model", "params", "material", "pos", "rot", "scale", "parent", "body", "light", "script", "scripts", "children", "play", "shadows", "cull", "visible", "data", "fx", "sound", "onHit", "onTrigger", "onTriggerEnd", "onDestroy", "onAnim", "prefab", "movable", "set", "floating", "brain")
 
 -- world.spawn("tree", {pos=...}) uses a prefab or model by that name; world.spawn({...}) describes one inline.
 -- Hand edits from the editor live beside a scene in scenes/<name>.edits.luau:
--- { change = { ["crate#3"] = { pos = vec3(1, 0, 2) }, ["lamp#1"] = false }, add = { { prefab = "crate", pos = ... } }, env = { exposure = 0.5 } }
--- "crate#3" is the third top-level entity called crate that the scene spawns; false removes it.
+-- { change = { ["crate#3"] = { was = vec3(1, 0, 0), pos = vec3(1, 0, 2) }, ["lamp#1"] = false }, add = { { prefab = "crate", pos = ... } }, env = { exposure = 0.5 } }
+-- "crate#3" is the third top-level entity called crate that the scene spawns; false (or gone = true) removes it.
+-- `was` is where the scene itself puts it. By that it is found again when the scene has changed around it.
 local edits, order, building = nil, {}, false
-local plainEdit = set("pos", "rot", "scale", "material", "params", "light", "tags", "data", "shadows", "visible", "model", "body", "cull", "name")
+local byPlace, homeless = {}, {}
+local plainEdit = set("pos", "rot", "scale", "material", "params", "light", "tags", "data", "shadows", "visible", "model", "body", "cull", "name", "set")
+local function merged(def, c)
+	def = table.clone(def)
+	for k, v in c do if plainEdit[k] then
+		if (k == "params" or k == "light" or k == "data" or k == "set") and type(v) == "table" and type(def[k]) == "table" then def[k] = table.clone(def[k]) for a, b in v do def[k][a] = b end else def[k] = v end
+	end end
+	if c.scripts then
+		def._values = table.clone(def._values or {})
+		for n, t in c.scripts do def._values[n] = table.clone(def._values[n] or {}) for k, v in t do def._values[n][k] = v end end
+	end
+	return def
+end
+local function readyEdits(e)
+	edits = e
+	table.clear(order) table.clear(byPlace) table.clear(homeless)
+	for key, c in e and e.change or {} do
+		local n = string.match(key, "^(.*)#%d+$") or key
+		if type(c) == "table" and c.was then byPlace[n] = byPlace[n] or {} table.insert(byPlace[n], { key = key, was = c.was }) end
+		homeless[key] = c
+	end
+end
 local function edited(def)
 	if not building or def.parent then return def, nil end
 	local n = def.name or "unnamed"
 	order[n] = (order[n] or 0) + 1
 	local key = `{n}#{order[n]}`
-	local c = edits and edits.change and edits.change[key]
-	if type(c) == "table" then
-		def = table.clone(def)
-		for k, v in c do if plainEdit[k] then
-			if (k == "params" or k == "light" or k == "data") and type(v) == "table" and type(def[k]) == "table" then def[k] = table.clone(def[k]) for a, b in v do def[k][a] = b end else def[k] = v end
-		end end
+	if not edits then return def, key end
+	local all = edits.change or {}
+	local found
+	for i, x in byPlace[n] or {} do if V.magnitude(x.was - (def.pos or zero)) < 0.01 then found = x.key table.remove(byPlace[n], i) break end end
+	-- Without a place to go by, the count decides.
+	if not found and all[key] ~= nil and (type(all[key]) ~= "table" or not all[key].was) then found = key end
+	if found then
+		homeless[found] = nil
+		return if type(all[found]) == "table" then merged(def, all[found]) else def, found
 	end
+	while all[key] ~= nil do key ..= "'" end
 	return def, key
+end
+-- What a change does to something that is there already.
+local function change(e, c)
+	if c == false or c.gone then e:destroy() return end
+	for _, k in { "scale", "rot", "pos" } do if c[k] then e[k] = c[k] end end
+	local from = rawget(e, "_from")
+	if from then from.def = merged(from.def, c) end
+	if c.params or c.model then local d = from.def if type(d.model) == "string" then e:model(d.model, d.params, { material = d.material }) end elseif c.material then e:material(c.material) end
+	if c.light then e:light(from.def.light) end
+	if c.set then e:set(c.set) end
+	if c.visible ~= nil then e.visible = c.visible end
+	for n, t in c.scripts or {} do local s = e:getScript(n) for k, v in s and t or {} do s[k] = v end end
+end
+-- The scene was rewritten: these found nothing exactly where it was, so the nearest of that name takes them.
+local function settleEdits()
+	for key, c in table.clone(homeless) do
+		local n = string.match(key, "^(.*)#%d+$") or key
+		local best, far
+		for _, e in byId do
+			if e.name ~= n or rawget(e, "_parent") or not rawget(e, "_key") then continue end
+			local k = e._key
+			if string.sub(k, 1, 1) == "+" or (k ~= key .. "'" and edits.change[k] ~= nil) then continue end
+			local d = if type(c) == "table" and c.was then V.magnitude((rawget(e, "_was") or e.pos) - c.was) else 0
+			if not far or d < far then best, far = e, d end
+		end
+		if best then rawset(best, "_key", key) change(best, c)
+		else E.log("warn", `a hand edit in scenes/{world._scene}.edits.luau has nothing to apply to any more: {key}`) end
+	end
+	table.clear(homeless)
 end
 function world.spawn(what, opts)
 	if type(what) == "table" then opts, what = what, nil end
@@ -277,6 +335,9 @@ function world.spawn(what, opts)
 		if E.exists("prefabs", what) then
 			local p = E.load("prefabs", what)
 			if type(p) == "function" then p = p(opts.params or {}) end
+			-- Changes made by hand to all of its kind.
+			local more = E.edits("prefabs", what)
+			if more then p = merged(p, more) end
 			def = table.clone(p)
 			for k, v in opts do def[k] = v end
 			-- Tags and body settings add to the prefab's instead of replacing them.
@@ -289,12 +350,22 @@ function world.spawn(what, opts)
 		end
 		def.name = opts.name or def.name or what
 	end
+	local values = def._values
+	def._values = nil
 	check(if what then `spawn "{what}"` else "spawn", def, spawnKeys)
 	local key
+	local was = def.pos or zero
 	def, key = edited(def)
+	if def._values then
+		values = values and table.clone(values) or {}
+		for n, t in def._values do values[n] = values[n] and table.clone(values[n]) or {} for k, v in t do values[n][k] = v end end
+		def._values = nil
+	end
 	local parent = def.parent
 	local e = wrap(E.spawn(def.name, parent and parent.id, def.pos or zero, def.rot or zero, def.scale or vec3(1, 1, 1)), def.name)
 	rawset(e, "_key", key)
+	if key then rawset(e, "_was", was) end
+	if values then rawset(e, "_values", values) end
 	rawset(e, "_from", { what = what, def = def })
 	if parent then
 		rawset(e, "_parent", parent)
@@ -325,13 +396,21 @@ function world.spawn(what, opts)
 		for k, v in def.scripts or {} do
 			if type(k) == "number" then world._addScript(e, v) else world._addScript(e, k, v) end
 		end
-		local c = key and edits and edits.change and edits.change[key]
-		for k, v in type(c) == "table" and c.set or {} do e:set(k, v) end
+		if def.brain then if type(def.brain) == "table" and not def.brain.states then e:brain(def.brain[1], def.brain[2]) else e:brain(def.brain) end end
 	end)
 	if not ok then e:destroy() error(err, 0) end
 	return e
 end
 
+-- For the placement check: how the scene calls its things, and which of them it wants in the air.
+function world._placed()
+	local out = {}
+	for id, e in byId do if e ~= world.camera and not rawget(e, "_parent") then
+		local from = rawget(e, "_from")
+		table.insert(out, `{string.format("%.0f", id)}||{rawget(e, "_key") or e.name}||{if from and from.def.floating then 1 else 0}||{if #(rawget(e, "_scripts") or {}) > 0 then 1 else 0}`)
+	end end
+	return table.concat(out, ";;")
+end
 function world.byId(id) return byId[id] end
 function world.find(name) for _, e in byId do if e.name == name then return e end end return nil end
 function world.all(tag)
@@ -437,14 +516,16 @@ function world.off(name, f) local l = events[name] local i = l and table.find(l,
 function world.emit(name, ...) for _, f in table.clone(events[name] or {}) do guard(`event "{name}"`, f, ...) end end
 
 ---------------------------------------------------------------- input
-local input = { actions = {} }
+local input = { actions = {}, _keys = {} }
 world.input = input
 local defaults = {
 	jump = { "Space", "PadA" }, fire = { "Mouse1", "PadRT" }, aim = { "Mouse2", "PadLT" }, reload = { "R", "PadX" }, use = { "E", "PadY" },
 	sprint = { "Shift", "PadL3" }, crouch = { "Ctrl", "C", "PadB" }, pause = { "Escape", "PadStart" },
+	forward = { "W", "Up" }, back = { "S", "Down" }, left = { "A", "Left" }, right = { "D", "Right" },
 }
 local function any(name, how)
-	local list = input.actions[name] or defaults[name]
+	-- What the player has chosen comes first.
+	local list = input._keys[name] or input.actions[name] or defaults[name]
 	if not list then return E.key(name, how) end
 	for _, k in if type(list) == "string" then { list } else list do if E.key(k, how) then return true end end
 	return false
@@ -455,8 +536,8 @@ function input.pressed(n) return any(n, 1) end
 function input.released(n) return any(n, 2) end
 -- WASD, arrows or left stick as vec3(right, 0, back), at most length 1.
 function input.move()
-	local x = (if E.key("D", 0) or E.key("Right", 0) then 1 else 0) - (if E.key("A", 0) or E.key("Left", 0) then 1 else 0)
-	local z = (if E.key("S", 0) or E.key("Down", 0) then 1 else 0) - (if E.key("W", 0) or E.key("Up", 0) then 1 else 0)
+	local x = (if any("right", 0) then 1 else 0) - (if any("left", 0) then 1 else 0)
+	local z = (if any("back", 0) then 1 else 0) - (if any("forward", 0) then 1 else 0)
 	local l = E.sticks()
 	local v = vec3(x + l.x, 0, z - l.y)
 	local m = V.magnitude(v)
@@ -468,7 +549,7 @@ function input.look()
 	local d = E.mouse()
 	local _, r = E.sticks()
 	local k = world.settings.sensitivity
-	return vec3((-d.x * input.sensitivity - r.x * 160 * world.dt) * k, (-d.y * input.sensitivity + r.y * 120 * world.dt) * k, 0)
+	return vec3((-d.x * input.sensitivity - r.x * 160 * world.dt) * k, (-d.y * input.sensitivity + r.y * 120 * world.dt) * k * (if world.settings.invert then -1 else 1), 0)
 end
 function input.wheel() return select(2, E.mouse()) end
 input._grabbed = false
@@ -965,7 +1046,7 @@ function Seq:screen(t)
 		local h = `{(if d.bars == true then 10 else d.bars * 100) * smoothstep(0, 0.5, t) * (1 - smoothstep(self.length - 0.5, self.length, t))}%`
 		l = { { left = 0, top = 0, width = "100%", height = h, bg = "#000000" }, { left = 0, bottom = 0, width = "100%", height = h, bg = "#000000" } }
 	end
-	for _, k in d.text or {} do if t >= k[1] and t < k[2] then table.insert(l, { text = k[3], size = k.size or 26, bottom = k.bottom or "14%", width = "100%", textAlign = "center", shadow = true, color = k.color }) end end
+	for _, k in d.text or {} do if t >= k[1] and t < k[2] then table.insert(l, { text = k[3], size = (k.size or 26) * (({ 0.8, 1, 1.3 })[world.settings.subtitles] or 1), bottom = k.bottom or "14%", width = "100%", textAlign = "center", shadow = true, color = k.color }) end end
 	local f = d.fade
 	if f then
 		local a, b = if f == true then 0.6 else f[1] or 0, if f == true then 0.6 else f[2] or 0
@@ -1035,11 +1116,13 @@ end
 -- animators/<name>.luau: which clips play in which state, and what leads from one to the next.
 -- e:animator("hero") returns an object whose fields are the parameters; set them, and the rest follows.
 local stateKeys = set("clip", "clips", "blend", "speed", "loop", "fade", "layer", "mask", "enter", "next", "sync")
-local ruleKeys = set("from", "to", "when", "fade")
+local ruleKeys = set("from", "to", "when", "fade", "why")
 local animators = {}
 local Anim = {}
-local function enter(a, name, fade)
+local function enter(a, name, fade, why)
 	local s = a._def.states[name] or error(`{a._label}: there is no state "{name}"`, 0)
+	table.insert(a._log, { at = now, from = a._state, to = name, why = why })
+	if #a._log > 24 then table.remove(a._log, 1) end
 	a._state, a._since, a._ended = name, now, false
 	if s.clip then a._entity:play(s.clip, { fade = fade or s.fade or 0.2, loop = s.loop, speed = s.speed, layer = a._layer, mask = a._mask, restart = true }) end
 	if s.enter then guard(`{a._label} {name}.enter`, s.enter, a._entity, a) end
@@ -1051,10 +1134,10 @@ local function animTick()
 		if not e.alive or a._off then table.remove(animators, i) continue end
 		local ok, err = pcall(function()
 			for _, r in a._def.rules or {} do
-				if r.to ~= a._state and (r.from == a._state or r.from == nil or r.from == "any" or type(r.from) == "table" and table.find(r.from, a._state)) and r.when(a, now - a._since) then enter(a, r.to, r.fade) break end
+				if r.to ~= a._state and (r.from == a._state or r.from == nil or r.from == "any" or type(r.from) == "table" and table.find(r.from, a._state)) and r.when(a, now - a._since) then enter(a, r.to, r.fade, r.why) break end
 			end
 			local s = a._def.states[a._state]
-			if a._ended and s.next then enter(a, s.next) s = a._def.states[a._state] end
+			if a._ended and s.next then enter(a, s.next, nil, "the clip ended") s = a._def.states[a._state] end
 			if s.clips then
 				-- Clips sit at values of the parameter; the two around the present value share the weight.
 				local v = a[s.blend] or 0
@@ -1090,7 +1173,7 @@ function Entity:animator(what, o)
 		if not d.states[r.to] then error(`{label} rules[{i}]: there is no state "{r.to}"`, 2) end
 		if type(r.when) ~= "function" then error(`{label} rules[{i}] needs when = function(a, seconds) ... end`, 2) end
 	end
-	local a = setmetatable({ _def = d, _entity = self, _label = label, _layer = d.layer, _mask = d.mask }, { __index = Anim })
+	local a = setmetatable({ _def = d, _entity = self, _label = label, _layer = d.layer, _mask = d.mask, _log = {} }, { __index = Anim })
 	for k, v in d.params or {} do a[k] = v end
 	for k, v in o or {} do a[k] = v end
 	enter(a, d.start or next(d.states), 0)
@@ -1132,9 +1215,6 @@ function world.texture(name, t) E.defineTexture(name, t) return name end
 function world.modelInfo(id, params) return E.modelInfo(id, params) end
 -- The geometry of a model as an editable Geo, e.g. for fracturing.
 function world.modelGeo(id, params) return E.modelGeo(id, params) end
-function world.save(name, data) E.save(name, data) end
-function world.loadSave(name) return E.loadSave(name) end
-function world.timeScale(s) E.timeScale(s) end
 function world.screen() return E.screenSize() end
 
 ---------------------------------------------------------------- weather
@@ -1243,7 +1323,7 @@ function world.sound(what, o)
 	return setmetatable({ id = E.sound(what, o.pos, o.parent and o.parent.id, o.volume or 1, pitch, o.loop, o.fade or 0) }, Sound)
 end
 local gameVolume = 1
-function world.volume(v) gameVolume = v E.masterVolume(v * world.settings.volume) end
+function world.volume(v) gameVolume = v E.volumes(v * world.settings.volume, world.settings.music) end
 
 ---------------------------------------------------------------- interface
 world.ui = {}
@@ -1333,10 +1413,7 @@ function Fx:rate(r) for _, i in self.ids do pcall(E.fxCtl, i, nil, r) end return
 function Fx:attract(p) for _, i in self.ids do pcall(E.fxCtl, i, nil, nil, p) end return self end
 function Fx:move(p, r) for _, i in self.ids do if E.alive(i) then E.setPos(i, p) if r then E.setRot(i, r) end end end return self end
 local fxSeed = 0
--- world.fx("explosion", {pos=..., rot=..., scale=1, parent=entity, uniforms={...}}). `dir` points the effect's up axis.
-function world.fx(what, o)
-	o = o or {}
-	check("fx options", o, set("pos", "rot", "dir", "scale", "parent", "uniforms", "color"))
+local function fxReady(what)
 	local def = if type(what) == "table" then what else E.load("fx", what)
 	local label = if type(what) == "table" then "inline effect" else "fx/" .. what
 	local c = fxCache[def]
@@ -1355,6 +1432,13 @@ function world.fx(what, o)
 		end
 		fxCache[def] = c
 	end
+	return c
+end
+-- world.fx("explosion", {pos=..., rot=..., scale=1, parent=entity, uniforms={...}}). `dir` points the effect's up axis.
+function world.fx(what, o)
+	o = o or {}
+	check("fx options", o, set("pos", "rot", "dir", "scale", "parent", "uniforms", "color"))
+	local c = fxReady(what)
 	local rot = o.rot or zero
 	if o.dir then rot = lookRotation(o.dir, if math.abs(o.dir:unit().y) > 0.99 then vec3(1, 0, 0) else nil) * quat(vec3(-90, 0, 0)) end
 	local sc = o.scale or 1
@@ -1439,6 +1523,7 @@ function world.clear()
 	cam.rig = nil
 	world.ground = nil
 	rawset(cam, "_shake", 0)
+	rawset(cam, "_undo", nil)
 	world.emitClear()
 end
 function world.emitClear() end
@@ -1446,12 +1531,12 @@ function world.emitClear() end
 -- Called from a running script it takes effect at the end of the frame.
 local inFrame, nextScene = false, nil
 function world.load(name)
-	if inFrame then nextScene = name return end
+	if inFrame then nextScene = name E.nextScene(name) return end
+	world._turn(name)
 	world.clear()
 	world._scene = name
 	local s = E.load("scenes", name)
-	edits = if E.exists("scenes", name .. ".edits") then E.load("scenes", name .. ".edits") else nil
-	table.clear(order)
+	readyEdits(E.edits("scenes", name))
 	building = true
 	local ok, err = pcall(function()
 		world.env({})
@@ -1464,7 +1549,8 @@ function world.load(name)
 		end
 		if edits then
 			if edits.env then world.env(edits.env) end
-			for key, c in edits.change or {} do if c == false then for _, e in table.clone(byId) do if rawget(e, "_key") == key then e:destroy() end end end end
+			for key, c in edits.change or {} do if c == false or c.gone then for _, e in table.clone(byId) do if rawget(e, "_key") == key then e:destroy() end end end end
+			settleEdits()
 			for i, a in edits.add or {} do local c = table.clone(a) local n = c.prefab c.prefab = nil local e = if n then world.spawn(n, c) else world.spawn(c) rawset(e, "_key", `+{i}`) end
 		end
 	end)
@@ -1482,120 +1568,18 @@ E.setStart(function(scene)
 	world.load(scene or g.start or "main")
 end)
 
----------------------------------------------------------------- pause menu
--- Every game has one: Escape or Start opens it. `menu = false` in game.luau leaves it out,
--- `menu = { accent = "#48c0ff" }` colours it, `controls = { { "W A S D", "Move" }, ... }` fills its controls page.
-world.settings = { volume = 0.8, sensitivity = 1, quality = 3, fullscreen = false, vsync = true }
+---------------------------------------------------------------- settings and the pause menu (more/menu.luau)
+world.settings = { volume = 0.8, music = 1, sensitivity = 1, invert = false, quality = 3, smoothing = 0, shake = 1, subtitles = 2, fullscreen = false, vsync = true, keys = {} }
 local menu = { open = false, page = "main", at = 1, on = false }
-local qualities = { "Low", "Medium", "High", "Ultra" }
-local function applySettings()
-	local s = world.settings
-	E.masterVolume(gameVolume * s.volume)
-	E.quality(s.quality)
-	E.window(s.fullscreen, s.vsync)
-end
-local drawMenu
-local function closeMenu()
-	menu.open = false
-	world.ui.set("__menu", nil)
-	E.menu(false)
-	if input._grabbed then E.grabMouse(true) end
-end
-local function openMenu()
-	menu.open, menu.page, menu.at = true, "main", 1
-	E.menu(true)
-	E.grabMouse(false)
-	drawMenu()
-end
-local function saveSettings() E.save("_settings", world.settings) applySettings() end
-local function slider(id, text, min, max, step, show)
-	return { id = id, text = text, value = function() return show(world.settings[id]) end, part = function() return (world.settings[id] - min) / (max - min) end, turn = function(d) world.settings[id] = math.clamp(math.round((world.settings[id] + d * step) / step) * step, min, max) saveSettings() end }
-end
-local function toggle(id, text) return { id = id, text = text, value = function() return if world.settings[id] then "On" else "Off" end, turn = function() world.settings[id] = not world.settings[id] saveSettings() end } end
-local function percent(v) return `{math.round(v * 100)}%` end
-local function page(name) return function() menu.page, menu.at = name, 1 drawMenu() end end
-local function menuRows()
-	if menu.page == "settings" then
-		local r = { slider("volume", "Volume", 0, 1, 0.05, percent), slider("sensitivity", "Look speed", 0.2, 3, 0.1, percent), slider("quality", "Graphics", 1, 4, 1, function(v) return qualities[v] end) }
-		if E.host() == "window" then table.insert(r, toggle("fullscreen", "Full screen")) table.insert(r, toggle("vsync", "Vertical sync")) end
-		table.insert(r, { id = "back", text = "Back", go = page("main") })
-		return r
-	elseif menu.page == "controls" then
-		return { { id = "back", text = "Back", go = page("main") } }
-	end
-	local r = { { id = "resume", text = "Resume", go = closeMenu } }
-	table.insert(r, { id = "restart", text = "Restart", go = function() closeMenu() world.load(world._scene) end })
-	if menu.controls then table.insert(r, { id = "controls", text = "Controls", go = page("controls") }) end
-	table.insert(r, { id = "settings", text = "Settings", go = page("settings") })
-	table.insert(r, { id = "quit", text = if E.host() == "editor" then "Back to the editor" else "Quit", go = E.quit })
-	return r
-end
-function drawMenu()
-	local list = {}
-	table.insert(list, { text = if menu.page == "main" then menu.title elseif menu.page == "settings" then "SETTINGS" else "CONTROLS", size = 62, font = "title", color = "#ffffff" })
-	table.insert(list, { width = 56, height = 4, bg = menu.accent, radius = 2, margin = 4 })
-	if menu.page == "controls" then
-		local rows = {}
-		for _, c in menu.controls do
-			table.insert(rows, { dir = "row", width = 420, justify = "between", padding = 5, children = { { text = c[2], size = 18, color = "#aab0bb" }, { text = c[1], size = 18, font = "bold", color = "#ffffff" } } })
-		end
-		table.insert(list, { dir = "column", gap = 2, children = rows })
-	end
-	for i, r in menuRows() do
-		local on = i == menu.at
-		local kids = { { text = r.text, size = 22, color = if on then "#ffffff" else "#c4c8d0" } }
-		if r.turn then
-			local right = {}
-			if r.part then
-				table.insert(right, { id = r.id .. "-", button = true, width = 30, height = 30, radius = 6, align = "center", justify = "center", bg = "#ffffff14", hover = "#ffffff33", children = { { text = "-", size = 20 } } })
-				table.insert(right, { width = 90, height = 5, radius = 3, bg = "#ffffff22", value = r.part(), fill = menu.accent })
-				table.insert(right, { id = r.id .. "+", button = true, width = 30, height = 30, radius = 6, align = "center", justify = "center", bg = "#ffffff14", hover = "#ffffff33", children = { { text = "+", size = 20 } } })
-			end
-			table.insert(right, { width = 78, align = "end", dir = "column", children = { { text = r.value(), size = 19, color = "#ffffff" } } })
-			table.insert(kids, { dir = "row", align = "center", gap = 9, children = right })
-		end
-		table.insert(list, { id = r.id, button = true, dir = "row", align = "center", justify = "between", width = 440, height = 50, padding = 14, radius = 8, border = 1, borderColor = if on then menu.accent else "#00000000", bg = if on then "#ffffff18" else "#ffffff08", hover = "#ffffff26", children = kids })
-	end
-	world.ui.set("__menu", { left = 0, top = 0, width = "100%", height = "100%", bg = "#06080cd8", children = { { left = "8%", top = 0, height = "100%", dir = "column", justify = "center", gap = 9, children = list } } })
-end
--- Runs instead of the game while the menu is open.
-local function menuTick()
-	if not menu.open then return end
-	local rows = menuRows()
-	local now = rows[menu.at]
-	local function step(d) menu.at = (menu.at - 1 + d) % #rows + 1 drawMenu() end
-	for _, c in E.uiClicks() do
-		if c[1] ~= "__menu" then continue end
-		for i, r in rows do
-			if c[2] == r.id then menu.at = i if r.go then r.go() elseif r.turn and not r.part then r.turn(1) drawMenu() else drawMenu() end return end
-			if c[2] == r.id .. "-" or c[2] == r.id .. "+" then menu.at = i r.turn(if string.sub(c[2], -1) == "+" then 1 else -1) drawMenu() return end
-		end
-	end
-	if any("pause", 1) or E.key("PadB", 1) then if menu.page == "main" then closeMenu() else page("main")() end return end
-	if E.key("Up", 1) or E.key("W", 1) or E.key("PadUp", 1) then step(-1) elseif E.key("Down", 1) or E.key("S", 1) or E.key("PadDown", 1) then step(1) end
-	local d = (if E.key("Right", 1) or E.key("D", 1) or E.key("PadRight", 1) then 1 else 0) - (if E.key("Left", 1) or E.key("A", 1) or E.key("PadLeft", 1) then 1 else 0)
-	if d ~= 0 and now.turn then now.turn(d) drawMenu() end
-	if E.key("Enter", 1) or E.key("Space", 1) or E.key("PadA", 1) then if now.go then now.go() elseif now.turn and not now.part then now.turn(1) drawMenu() end end
-end
-function world._menuStart(g)
-	menu.on = g.menu ~= false
-	menu.title = string.upper(g.title or "Paused")
-	menu.accent = if type(g.menu) == "table" and g.menu.accent then g.menu.accent else "#ff8a3d"
-	menu.controls = g.controls
-	-- Tests always run with the same settings.
-	if E.host() ~= "test" then
-		for k, v in E.loadSave("_settings") or {} do if type(world.settings[k]) == type(v) then world.settings[k] = v end end
-	end
-	applySettings()
-end
--- Opens the pause menu from code, for games with a button for it.
-function world.pause() if menu.on then openMenu() end end
+-- The files in more/ add systems of their own through these.
+local inner = { before = {}, after = {}, view = {}, clear = {}, shake = {}, loud = function() return gameVolume end }
 
----------------------------------------------------------------- frame hooks
 local function sweep(list) for i = #list, 1, -1 do if list[i].dead or list[i]._dead then table.remove(list, i) end end end
 
 local function tick(dt)
-	if menu.on and not menu.open and (any("pause", 1) or (input._grabbed and not E.focused())) then openMenu() return end
+	-- What shaking did to the camera last frame goes first, so that nobody builds on it.
+	if cam._undo then cam.pos, cam.quat = cam._undo[1], cam._undo[2] rawset(cam, "_undo", nil) end
+	if menu.on and not menu.open and (any("pause", 1) or (input._grabbed and not E.focused())) then inner.openMenu() return end
 	now += dt
 	frame += 1
 	world.dt, world.time, world.frame = dt, now, frame
@@ -1624,6 +1608,7 @@ local function tick(dt)
 	seaTick()
 	skyTick(dt)
 	animTick()
+	for _, f in inner.before do f(dt) end
 	for _, s in table.clone(scripts) do
 		if s._dead or not s.update then continue end
 		local ok, r = pcall(s.update, s, dt)
@@ -1636,16 +1621,21 @@ local function tick(dt)
 	sweep(scripts)
 	for _, u in table.clone(updates) do if not u.dead and not guard("onUpdate", u.f, dt) then u.dead = true end end
 	sweep(updates)
-	for _, c in E.uiClicks() do world.emit("ui", c[1], c[2]) end
+	for _, c in E.uiClicks() do inner.clicked(c[1], c[2]) world.emit("ui", c[1], c[2]) end
 	seqTick(dt)
+	for _, f in inner.after do f(dt) end
 	if cam.rig and not guard("camera rig", cam.rig, cam, dt) then cam.rig = nil end
-	local s = cam._shake
+	for _, f in inner.view do f(dt) end
+	local was = { cam.pos, cam.quat }
+	for _, f in inner.shake do f(dt) end
+	local s = cam._shake * world.settings.shake
 	if s > 0.001 then
+		rawset(cam, "_undo", was)
 		local t = now * 28
 		local k = s * s
 		cam.pos += (cam.right * noise.perlin(vec3(t, 0, 0)) + cam.up * noise.perlin(vec3(0, t, 5))) * k * 0.35
 		cam.quat = cam.quat * quat(vec3(noise.perlin(vec3(t, 9, 0)) * k * 3, noise.perlin(vec3(9, t, 0)) * k * 3, noise.perlin(vec3(3, 3, t)) * k * 4))
-		rawset(cam, "_shake", s * math.exp(-5 * dt))
+		rawset(cam, "_shake", cam._shake * math.exp(-5 * dt))
 	end
 end
 
@@ -1682,7 +1672,12 @@ function world._describe(id)
 	table.sort(out.tags)
 	local function plain(v) return type(v) == "number" or type(v) == "string" or type(v) == "boolean" or type(v) == "vector" end
 	local function fields(t) local r = {} for k, v in t do if type(k) == "string" and string.sub(k, 1, 1) ~= "_" and plain(v) then table.insert(r, { k, type(v), if type(v) == "vector" then { v.x, v.y, v.z } else v }) end end table.sort(r, function(a, b) return a[1] < b[1] end) return r end
-	for i, s in rawget(e, "_scripts") or {} do table.insert(out.scripts, { name = s._name, index = i, values = fields(s) }) end
+	for i, s in rawget(e, "_scripts") or {} do
+		local l = fields(s)
+		-- `limits = { speed = { 0, 20 }, kind = { "slow", "fast" } }` in a script gives its values sliders and lists.
+		for _, f in l do f[4] = (s._def.limits or {})[f[1]] end
+		table.insert(out.scripts, { name = s._name, index = i, values = l })
+	end
 	if out.model ~= "" and E.exists("models", out.model) then
 		local all = {}
 		local m = E.load("models", out.model)
@@ -1698,5 +1693,7 @@ world.dt, world.time, world.frame = 0, 0, 0
 _G.world = world
 _G.input = input
 local function hook(f) return function(...) inFrame = true local ok, e = pcall(f, ...) inFrame = false if not ok then error(e, 0) end end end
-local function pending() local n = nextScene nextScene = nil if n then world.load(n) end end
-return { entity = Entity, tick = hook(tick), fixed = hook(fixed), contact = hook(contact), anim = hook(anim), menu = hook(menuTick), pending = pending }
+local function pending() local n = nextScene nextScene = nil E.nextScene(nil) if n then world.load(n) end end
+for k, v in { E = E, wrap = wrap, guard = guard, check = check, set = set, fail = fail, byId = byId, fxReady = fxReady, any = any, defaults = defaults, menu = menu, Entity = Entity, input = input, eases = eases, animators = animators } do inner[k] = v end
+function world.emitClear() for _, f in inner.clear do f() end end
+return { inner = inner, entity = Entity, tick = hook(tick), fixed = hook(fixed), contact = hook(contact), anim = hook(anim), menu = hook(function() inner.menuTick() end), pending = pending }

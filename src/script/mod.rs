@@ -131,6 +131,8 @@ pub fn list(world: &World, kind: &str) -> Vec<String> {
     }
     let lib = library(&world.resource::<Root>().0).join(kind);
     walk(&lib, &lib, &mut v);
+    // Changes made by hand lie beside what they belong to.
+    v.retain(|n| !n.ends_with(".edits"));
     v.sort();
     v.dedup();
     v
@@ -179,7 +181,7 @@ pub fn load_value(world: &mut World, kind: &str, id: &str) -> LuaResult<LuaValue
         return err(format!("{key}.luau must end with `return {{ ... }}`"));
     }
     let v = match v {
-        LuaValue::Table(t) if matches!(kind, "materials" | "fx" | "post" | "textures" | "sounds" | "prefabs") => LuaValue::Table(with_base(world, kind, id, t)?),
+        LuaValue::Table(t) if matches!(kind, "materials" | "fx" | "post" | "textures" | "sounds" | "prefabs" | "feel" | "brains" | "talks") => LuaValue::Table(with_base(world, kind, id, t)?),
         v => v,
     };
     cache.set(key.as_str(), v.clone())?;
@@ -255,6 +257,10 @@ fn new_vm(world: &mut World) -> LuaResult<Vm> {
     geo_api::register(&lua)?;
     world_api::register(&lua)?;
     let hooks: LuaTable = enter(world, || lua.load(include_str!("prelude.luau")).set_name("=prelude.luau").eval())?;
+    let inner: LuaTable = hooks.get("inner")?;
+    for (name, src) in [("menu", include_str!("more/menu.luau")), ("warm", include_str!("more/warm.luau")), ("feel", include_str!("more/feel.luau")), ("story", include_str!("more/story.luau")), ("camera", include_str!("more/camera.luau")), ("brain", include_str!("more/brain.luau"))] {
+        enter(world, || lua.load(src).set_name(format!("={name}.luau")).call::<()>(inner.clone()))?;
+    }
     hints::learn(&lua, &hooks.get("entity")?)?;
     Ok(Vm { tick: hooks.get("tick")?, fixed: hooks.get("fixed")?, contact: hooks.get("contact")?, anim: hooks.get("anim")?, menu: hooks.get("menu")?, pending: hooks.get("pending")?, lua })
 }
@@ -375,7 +381,7 @@ fn tick(world: &mut World) {
     if !world.resource::<Running>().0 { return; }
     if world.resource::<MenuOpen>().0 {
         call(world, |v| &v.menu, "pause menu", ());
-        return next_scene(world);
+        return turn_scene(world);
     }
     let dt = world.resource::<Time>().delta_secs();
     if dt <= 0.0 { return; }
@@ -390,10 +396,17 @@ fn tick(world: &mut World) {
         call(world, |v| &v.anim, "animation event", (e.to_bits() as f64, n));
     }
     call(world, |v| &v.tick, "update", dt);
-    next_scene(world);
+    turn_scene(world);
 }
 
-fn next_scene(world: &mut World) {
+/// Goes to the scene the game has asked for, if any.
+fn turn_scene(world: &mut World) {
+    let Some(l) = world.get_non_send::<Vm>().map(|v| v.lua.clone()) else { return };
+    let Ok(Some(n)) = l.named_registry_value::<Option<String>>("next scene") else { return };
+    if !crate::warm::holds(world, &n) { next_scene(world); }
+}
+
+pub fn next_scene(world: &mut World) {
     // A scene asked for during the frame loads now, with time enough to build a large level.
     let next = world.get_non_send::<Vm>().map(|v| v.pending.clone());
     if let Some(f) = next {

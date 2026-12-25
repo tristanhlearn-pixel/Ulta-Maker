@@ -143,9 +143,10 @@ fn tree(world: &mut World, s: &mut Studio, ui: &mut egui::Ui, acts: &mut Vec<Act
         });
     });
     let find = s.filter.to_lowercase();
-    let mut roots: Vec<(String, Entity)> = world.query_filtered::<(Entity, Option<&Name>), (With<Owned>, Without<ChildOf>)>().iter(world).map(|(e, n)| (n.map_or("unnamed".into(), |n| n.to_string()), e)).filter(|r| find.is_empty() || r.0.to_lowercase().contains(&find)).collect();
-    // By number within a name, so crate#2 does not follow crate#10.
-    roots.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.index().cmp(&b.1.index())));
+    let mut roots: Vec<(String, Entity)> = world.query_filtered::<(Entity, Option<&Name>), (With<Owned>, Without<ChildOf>)>().iter(world).map(|(e, n)| (s.names.get(&e).cloned().unwrap_or_else(|| n.map_or("unnamed".into(), |n| n.to_string())), e)).filter(|r| find.is_empty() || r.0.to_lowercase().contains(&find)).collect();
+    // By number within a name, so crate 2 does not follow crate 10.
+    let split = |n: &str| match n.rsplit_once(' ') { Some((a, b)) if b.parse::<u32>().is_ok() => (a.to_lowercase(), b.parse::<u32>().unwrap()), _ => (n.to_lowercase(), 0) };
+    roots.sort_by_cached_key(|r| (split(&r.0), r.1.index()));
     ui.label(RichText::new(format!("{} objects", roots.len())).color(theme::DIM).small());
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 21.0, roots.len(), |ui, r| for (n, e) in &roots[r] {
         let hidden = world.get::<Visibility>(*e) == Some(&Visibility::Hidden);
@@ -191,6 +192,18 @@ fn field(ui: &mut egui::Ui, f: &Value) -> Option<Value> {
     ui.horizontal(|ui| {
         tag(ui, 98.0, label);
         match f[1].as_str() {
+            Some("number") if f[3][1].is_number() => {
+                let mut v = f[2].as_f64().unwrap_or(0.0);
+                ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(50.0);
+                let r = ui.add(egui::Slider::new(&mut v, f[3][0].as_f64().unwrap_or(0.0)..=f[3][1].as_f64().unwrap_or(1.0)).max_decimals(3));
+                (r.changed() && (r.dragged() || r.has_focus() || r.clicked() || r.drag_stopped())).then(|| json!(v))
+            }
+            Some("string") if f[3][0].is_string() => {
+                let now = f[2].as_str().unwrap_or("").to_string();
+                let mut to = None;
+                egui::ComboBox::from_id_salt(label).width(ui.available_width() - 8.0).selected_text(&now).show_ui(ui, |ui| for c in f[3].as_array().into_iter().flatten().filter_map(|c| c.as_str()) { if ui.selectable_label(c == now, c).clicked() { to = Some(json!(c)); } });
+                to
+            }
             Some("number") => { let mut v = f[2].as_f64().unwrap_or(0.0); let speed = (v.abs() * 0.01).max(0.005); ui.add(egui::DragValue::new(&mut v).speed(speed).max_decimals(3)).changed().then(|| json!(v)) }
             Some("boolean") => { let mut v = f[2].as_bool().unwrap_or(false); ui.checkbox(&mut v, "").changed().then(|| json!(v)) }
             Some("string") => {
@@ -226,12 +239,21 @@ fn inspector(world: &mut World, s: &mut Studio, ui: &mut egui::Ui, acts: &mut Ve
     let from = txt("prefab");
     if txt("key").is_empty() { ui.label(RichText::new("Made by a script while running, so changes here are not kept.").color(theme::WARN).small()); }
     else if !from.is_empty() { ui.label(RichText::new(format!("from {from}")).color(theme::DIM).small()); }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Frame").on_hover_text("F").clicked() { acts.push(Act::Focus); }
         if ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() { acts.push(Act::Duplicate); }
         if ui.button("Delete").on_hover_text("Delete").clicked() { acts.push(Act::Remove); }
         if ui.button("Drop").on_hover_text("Put it down on whatever is below").clicked() { acts.push(Act::Ground); }
+        if s.playing && ui.button("Keep").on_hover_text("Keep it where the game has moved it (K)").clicked() { acts.push(Act::KeepPlace); }
     });
+    let mine = s.edits.about(&txt("key"));
+    if !mine.is_empty() && !s.playing {
+        ui.label(RichText::new(format!("Changed by hand: {}", mine.join(", "))).color(theme::DIM).small());
+        ui.horizontal(|ui| {
+            if ui.small_button("Undo these").on_hover_text("Back to what the scene's file says").clicked() { acts.push(Act::Reset); }
+            if !from.is_empty() && s.assets.items.iter().any(|i| i.kind == "prefabs" && i.name == from) && mine.iter().any(|m| !["pos", "rot", "name"].contains(&m.as_str())) && ui.small_button(format!("Give to every {from}")).on_hover_text("All of them change, in every scene. Its place stays its own.").clicked() { acts.push(Act::Master); }
+        });
+    }
     theme::title(ui, "Place");
     let mut n = t;
     row(ui, "Position", &mut n.translation, 0.02);
@@ -309,7 +331,7 @@ fn bottom(s: &mut Studio, ui: &mut egui::Ui, acts: &mut Vec<Act>, context: &str)
     ui.add_space(3.0);
     ui.horizontal(|ui| {
         let con = if s.unread > 0 { format!("Console ({})", s.unread) } else { "Console".into() };
-        for (b, t) in [(Bottom::Assets, "Assets".to_string()), (Bottom::Console, con), (Bottom::Assistant, if s.assistant.busy() { "Assistant, working".into() } else { "Assistant".to_string() })] {
+        for (b, t) in [(Bottom::Assets, "Assets".to_string()), (Bottom::Console, con), (Bottom::Logic, "Logic".to_string()), (Bottom::Assistant, if s.assistant.busy() { "Assistant, working".into() } else { "Assistant".to_string() })] {
             let t = if b == Bottom::Console && s.unread > 0 { RichText::new(t).color(theme::BAD) } else { RichText::new(t) };
             if ui.selectable_label(s.bottom == b, t).clicked() { s.bottom = b; }
         }
@@ -320,6 +342,7 @@ fn bottom(s: &mut Studio, ui: &mut egui::Ui, acts: &mut Vec<Act>, context: &str)
         Bottom::Assets => assets::browser(s, ui, acts),
         Bottom::Assistant => { let root = s.root.clone(); s.assistant.ui(ui, &root, context); }
         Bottom::Console => console(s, ui, acts),
+        Bottom::Logic => super::logic::ui(s, ui, acts),
     }
 }
 

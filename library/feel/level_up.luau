@@ -1,0 +1,1 @@
+return { screen = { color = "#ffe8a0", alpha = 0.3, time = 0.5 }, kick = { fov = 6, time = 0.6 }, squash = -0.25, fx = { "magic", "confetti" }, sound = "pickup", pitch = 0.8, rumble = { weak = 0.6, time = 0.3 } }

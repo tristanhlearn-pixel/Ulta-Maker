@@ -227,6 +227,20 @@ pub fn dialogs(s: &mut Studio, ctx: &egui::Context, acts: &mut Vec<Act>) {
         });
         if keep && !m.should_close() { s.new_asset = Some(n); }
     }
+    if s.keeping {
+        egui::Modal::new(egui::Id::new("keep")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.heading("Keep what you changed while playing?");
+            ui.label(RichText::new("The scene starts over after a game. These changes would go with it.").color(theme::DIM));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| for t in &mut s.tried { ui.checkbox(&mut t.on, &t.text); });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if theme::primary(ui, "Keep these", s.tried.iter().any(|t| t.on)) { acts.push(Act::Keep(true)); }
+                if ui.add(egui::Button::new("Throw away").min_size(vec2(100.0, 30.0))).clicked() { acts.push(Act::Keep(false)); }
+            });
+        });
+    }
     if let Some(a) = s.leave.clone() {
         let m = egui::Modal::new(egui::Id::new("leave")).show(ctx, |ui| {
             ui.set_width(330.0);

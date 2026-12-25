@@ -2,7 +2,7 @@
 use crate::env::MainCamera;
 use crate::script::opts::*;
 use bevy::prelude::*;
-use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Frame, Tween, listener::ListenerHandle, sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings}, track::{SpatialTrackBuilder, SpatialTrackDistances, SpatialTrackHandle}};
+use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Frame, Tween, listener::ListenerHandle, sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings}, track::{SpatialTrackBuilder, SpatialTrackDistances, SpatialTrackHandle, TrackBuilder, TrackHandle}};
 use mlua::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,12 +17,16 @@ pub struct Clip {
     pub looped: bool,
     pub volume: f32,
     pub range: f32,
+    /// Has a volume of its own in the player's settings.
+    pub music: bool,
 }
 
 #[derive(Resource, Default)]
 pub struct Sounds {
     pub clips: HashMap<String, Clip>,
+    /// Everything, and music on top of that.
     pub volume: f32,
+    pub music: f32,
 }
 
 struct Voice {
@@ -32,16 +36,33 @@ struct Voice {
     follow: Option<Entity>,
 }
 
+/// Effects and music run through a channel each, so their volume can change while they play.
+struct Mixer {
+    _device: AudioManager<DefaultBackend>,
+    ears: ListenerHandle,
+    effects: TrackHandle,
+    music: TrackHandle,
+}
+
+impl Mixer {
+    fn new() -> Option<Self> {
+        let mut d = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()).ok()?;
+        let ears = d.add_listener(mint(Vec3::ZERO), quat(Quat::IDENTITY)).ok()?;
+        let (effects, music) = (d.add_sub_track(TrackBuilder::new().sub_track_capacity(256).sound_capacity(256)).ok()?, d.add_sub_track(TrackBuilder::new()).ok()?);
+        Some(Mixer { _device: d, ears, effects, music })
+    }
+}
+
 /// Not `Send`-friendly on every platform, so it stays on the main thread.
 pub struct Output {
-    manager: Option<(AudioManager<DefaultBackend>, ListenerHandle)>,
+    manager: Option<Mixer>,
     voices: Vec<Voice>,
     next: u32,
 }
 
 pub fn plugin(app: &mut App) {
-    app.insert_resource(Sounds { volume: 1.0, ..default() });
-    let manager = if std::env::var_os("ULTRA_MUTE").is_some() { None } else { AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()).ok().and_then(|mut m| { let l = m.add_listener(mint(Vec3::ZERO), quat(Quat::IDENTITY)).ok()?; Some((m, l)) }) };
+    app.insert_resource(Sounds { volume: 1.0, music: 1.0, ..default() });
+    let manager = if std::env::var_os("ULTRA_MUTE").is_some() { None } else { Mixer::new() };
     app.insert_non_send(Output { manager, voices: vec![], next: 1 }).add_systems(PostUpdate, follow.after(bevy::transform::TransformSystems::Propagate));
 }
 
@@ -60,10 +81,10 @@ fn db(v: f32) -> Decibels {
 
 fn follow(mut o: NonSendMut<Output>, cam: Query<&GlobalTransform, With<MainCamera>>, tf: Query<&GlobalTransform>) {
     let o = &mut *o;
-    if let (Some((_, l)), Ok(c)) = (&mut o.manager, cam.single()) {
+    if let (Some(m), Ok(c)) = (&mut o.manager, cam.single()) {
         let (_, r, t) = c.to_scale_rotation_translation();
-        l.set_position(mint(t), fade(0.02));
-        l.set_orientation(quat(r), fade(0.02));
+        m.ears.set_position(mint(t), fade(0.02));
+        m.ears.set_orientation(quat(r), fade(0.02));
     }
     for v in &mut o.voices {
         if let (Some(e), Some(t)) = (v.follow, &mut v.track) {
@@ -74,29 +95,40 @@ fn follow(mut o: NonSendMut<Output>, cam: Query<&GlobalTransform, With<MainCamer
 }
 
 pub fn play(w: &mut World, name: &str, c: &Clip, pos: Option<Vec3>, follow: Option<Entity>, volume: f32, pitch: f32, looped: Option<bool>, fade_in: f32) -> u32 {
-    let master = w.resource::<Sounds>().volume;
     let mut o = w.non_send_mut::<Output>();
     let id = o.next;
     o.next += 1;
     let looped = looped.unwrap_or(c.looped);
-    let Some((m, l)) = &mut o.manager else { return id };
-    let mut s = StaticSoundSettings::new().volume(db(volume * c.volume * master)).playback_rate(pitch.max(0.01) as f64);
+    let Some(m) = &mut o.manager else { return id };
+    let mut s = StaticSoundSettings::new().volume(db(volume * c.volume)).playback_rate(pitch.max(0.01) as f64);
     if looped { s = s.loop_region(..); }
     if fade_in > 0.0 { s = s.fade_in_tween(fade(fade_in)); }
     let data = StaticSoundData { sample_rate: RATE, frames: c.data.iter().map(|x| Frame::from_mono(*x)).collect(), settings: s, slice: None };
     let (sound, track) = match pos {
         Some(p) => {
             let b = SpatialTrackBuilder::new().distances(SpatialTrackDistances { min_distance: (c.range * 0.05).max(0.5), max_distance: c.range }).persist_until_sounds_finish(true);
-            let Ok(mut t) = m.add_spatial_sub_track(l.id(), mint(p), b) else { return id };
+            let ears = m.ears.id();
+            let Ok(mut t) = m.effects.add_spatial_sub_track(ears, mint(p), b) else { return id };
             let Ok(s) = t.play(data) else { return id };
             (s, Some(t))
         }
-        None => match m.play(data) { Ok(s) => (s, None), Err(e) => { warn!("sound {name}: {e:?}"); return id } },
+        None => match if c.music { m.music.play(data) } else { m.effects.play(data) } { Ok(s) => (s, None), Err(e) => { warn!("sound {name}: {e:?}"); return id } },
     };
     // A runaway script should not be able to exhaust the mixer.
     if o.voices.len() > 160 { let mut v = o.voices.remove(0); v.sound.stop(fade(0.02)); }
     o.voices.push(Voice { id, sound, track, follow });
     id
+}
+
+/// The player's volumes, which also reach what is playing already.
+pub fn volumes(w: &mut World, all: f32, music: f32) {
+    let mut s = w.resource_mut::<Sounds>();
+    if (s.volume, s.music) == (all, music) { return; }
+    (s.volume, s.music) = (all, music);
+    if let Some(m) = &mut w.non_send_mut::<Output>().manager {
+        m.effects.set_volume(db(all), fade(0.05));
+        m.music.set_volume(db(all * music), fade(0.05));
+    }
 }
 
 pub fn control(w: &mut World, id: u32, stop: Option<f32>, volume: Option<f32>, pitch: Option<f32>) {
@@ -241,7 +273,7 @@ pub fn render(w: &mut World, what: &str, t: &LuaTable, pitch: f32, hold: Option<
     }
     let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
     if peak > 0.98 { out.iter_mut().for_each(|x| *x *= 0.98 / peak); }
-    let c = Clip { data: Arc::new(out), looped, volume: o.f("volume", 1.0)?, range: o.f("range", 60.0)? };
+    let c = Clip { data: Arc::new(out), looped, volume: o.f("volume", 1.0)?, range: o.f("range", 60.0)?, music: o.flag("music", false)? };
     o.finish()?;
     Ok(c)
 }
@@ -320,7 +352,7 @@ pub fn music(w: &mut World, what: &str, t: &LuaTable) -> LuaResult<Clip> {
     if rev > 0.0 { let l = out.len(); reverb(&mut out, rev, 0.7); if looped { for i in l..out.len() { let v = out[i]; out[i % l] += v; } out.truncate(l); } }
     let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
     if peak > 0.9 { out.iter_mut().for_each(|x| *x *= 0.9 / peak); }
-    let c = Clip { data: Arc::new(out), looped, volume: o.f("volume", 0.6)?, range: 1e6 };
+    let c = Clip { data: Arc::new(out), looped, volume: o.f("volume", 0.6)?, range: 1e6, music: true };
     o.finish()?;
     Ok(c)
 }

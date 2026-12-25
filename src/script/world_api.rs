@@ -507,10 +507,20 @@ pub fn set_env(world: &mut World, t: LuaTable) -> LuaResult<()> {
     let o = Opts::new(Some(t), "env");
     match o.get::<LuaValue>("sky")? {
         None => {}
+        Some(LuaValue::String(s)) if s.to_string_lossy().starts_with("files/") => {
+            let path = s.to_string_lossy();
+            let image = assets::raw_image(world, &path)?;
+            // The sun belongs where the picture shows it, unless the scene says otherwise.
+            if let (None, None) = (o.get::<f32>("sunElevation")?, o.get::<f32>("sunAzimuth")?) && let Some((az, el)) = crate::tex::brightest(&image) { (e.sun_azimuth, e.sun_elevation) = (az + o.f("skyTurn", 0.0)?, el); }
+            e.photo = Some(env::Photo { path, image, turn: 0.0, bright: 1.0 });
+            e.sky = SkyKind::Painted;
+        }
         Some(LuaValue::String(s)) if s == "atmosphere" => e.sky = SkyKind::Atmosphere,
-        Some(LuaValue::String(s)) if s == "painted" => e.sky = SkyKind::Painted,
-        Some(v) => e.sky = SkyKind::Color(Col::from_lua(v, &o.table().unwrap().weak_lua().upgrade()).map_err(|_| LuaError::runtime("env: `sky` is \"atmosphere\", \"painted\" or a colour"))?.0.truncate()),
+        Some(LuaValue::String(s)) if s == "painted" => (e.sky, e.photo) = (SkyKind::Painted, None),
+        Some(v) => e.sky = SkyKind::Color(Col::from_lua(v, &o.table().unwrap().weak_lua().upgrade()).map_err(|_| LuaError::runtime("env: `sky` is \"atmosphere\", \"painted\", a colour or a picture such as \"files/sky.hdr\""))?.0.truncate()),
     }
+    let (turn, bright) = (o.get::<f32>("skyTurn")?, o.get::<f32>("skyBright")?);
+    if let Some(p) = &mut e.photo { if let Some(t) = turn { p.turn = t; } if let Some(b) = bright { p.bright = b.max(0.0); } }
     macro_rules! num { ($($k:literal => $f:ident),*) => { $( if let Some(v) = o.get::<f32>($k)? { e.$f = v; } )* }; }
     macro_rules! col { ($($k:literal => $f:ident),*) => { $( if let Some(v) = o.get::<Col>($k)? { e.$f = v.0.truncate(); } )* }; }
     num!("overcast" => overcast, "storm" => storm, "flash" => flash, "wet" => wet, "snow" => snow, "rain" => rain, "clouds" => cloud_cover, "cloudScale" => cloud_scale, "stars" => stars, "sunElevation" => sun_elevation, "sunAzimuth" => sun_azimuth, "sun" => sun_intensity, "sunSoftness" => sun_soft, "shadowDistance" => shadow_distance,
@@ -567,9 +577,14 @@ fn key(n: &str) -> Option<KeyCode> {
         "A" => KeyA, "B" => KeyB, "C" => KeyC, "D" => KeyD, "E" => KeyE, "F" => KeyF, "G" => KeyG, "H" => KeyH, "I" => KeyI, "J" => KeyJ, "K" => KeyK, "L" => KeyL, "M" => KeyM, "N" => KeyN, "O" => KeyO, "P" => KeyP, "Q" => KeyQ, "R" => KeyR, "S" => KeyS, "T" => KeyT, "U" => KeyU, "V" => KeyV, "W" => KeyW, "X" => KeyX, "Y" => KeyY, "Z" => KeyZ,
         "0" => Digit0, "1" => Digit1, "2" => Digit2, "3" => Digit3, "4" => Digit4, "5" => Digit5, "6" => Digit6, "7" => Digit7, "8" => Digit8, "9" => Digit9,
         "F1" => F1, "F2" => F2, "F3" => F3, "F4" => F4, "F5" => F5, "F6" => F6, "F7" => F7, "F8" => F8, "F9" => F9, "F10" => F10, "F11" => F11, "F12" => F12,
+        "LBracket" => BracketLeft, "RBracket" => BracketRight, "Semicolon" => Semicolon,
         _ => return None,
     })
 }
+const KEYS: [&str; 71] = ["Space", "Shift", "RShift", "Ctrl", "Alt", "Tab", "Enter", "Escape", "Backspace", "Delete", "Up", "Down", "Left", "Right", "Minus", "Equals", "Comma", "Period", "Slash", "Backquote", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "LBracket", "RBracket", "Semicolon"];
+const MOUSE: [&str; 5] = ["Mouse1", "Mouse2", "Mouse3", "Mouse4", "Mouse5"];
+const PADS: [&str; 16] = ["PadA", "PadB", "PadX", "PadY", "PadLB", "PadRB", "PadLT", "PadRT", "PadStart", "PadSelect", "PadUp", "PadDown", "PadLeft", "PadRight", "PadL3", "PadR3"];
+
 pub fn known_key(n: &str) -> bool {
     key(n).is_some() || button(n).is_some()
 }
@@ -614,9 +629,12 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     g.set("lookRotation", lua.create_function(|_, (d, up): (V3, Option<V3>)| Ok(Q(Transform::IDENTITY.looking_to(d.0.normalize_or(Vec3::NEG_Z), up.map_or(Vec3::Y, |u| u.0)).rotation)))?)?;
     g.set("rgb", lua.create_function(|_, (r, g, b): (f32, f32, f32)| { let c = bevy::color::LinearRgba::from(bevy::color::Srgba::new(r, g, b, 1.0)); Ok(V3(vec3(c.red, c.green, c.blue))) })?)?;
     g.set("color", lua.create_function(|_, c: Col| Ok(V3(c.0.truncate())))?)?;
+    f!("nextScene", |lua, n: Option<String>| lua.set_named_registry_value("next scene", n));
+    f!("warmSound", |_, n: String| with(|w| crate::audio::clip(w, &n).map(|_| ())));
     f!("setStart", |lua, f: LuaFunction| lua.set_named_registry_value("start", f));
     f!("setVectorMethods", |lua, t: LuaTable| { let m = lua.create_table()?; m.set("__index", t)?; lua.set_type_metatable::<mlua::Vector>(Some(m)); Ok(()) });
     f!("load", |_, (kind, id): (String, String)| with(|w| super::load_value(w, &kind, &id)));
+    f!("edits", |_, (kind, id): (String, String)| with(|w| { let f = format!("{id}.edits"); if w.resource::<super::Game>().dir.join(&kind).join(format!("{f}.luau")).is_file() { super::load_value(w, &kind, &f) } else { Ok(LuaNil) } }));
     f!("exists", |_, (kind, id): (String, String)| with(|w| Ok(super::list(w, &kind).contains(&id))));
     f!("list", |_, kind: String| with(|w| Ok(super::list(w, &kind))));
     f!("log", |_, (level, m): (String, String)| { crate::logs::push(if level == "error" { "error" } else if level == "warn" { "warn" } else { "print" }, m); Ok(()) });
@@ -1115,7 +1133,45 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         Ok(crate::audio::play(w, &name, &c, p, e, vol, pitch, looped, fade))
     }));
     f!("soundCtl", |_, (i, stop, vol, pitch): (u32, Option<f32>, Option<f32>, Option<f32>)| with(|w| { crate::audio::control(w, i, stop, vol, pitch); Ok(()) }));
-    f!("masterVolume", |_, v: f32| with(|w| { w.resource_mut::<crate::audio::Sounds>().volume = v.clamp(0.0, 4.0); Ok(()) }));
+    f!("volumes", |_, (all, music): (f32, f32)| with(|w| { crate::audio::volumes(w, all.clamp(0.0, 4.0), music.clamp(0.0, 4.0)); Ok(()) }));
+    f!("smoothing", |_, k: u8| with(|w| { let mut e = w.resource_mut::<EnvState>(); if e.smoothing != k { e.smoothing = k; e.dirty = true; } Ok(()) }));
+    // The key, button or trigger that went down this frame.
+    f!("anyKey", |_, ()| with(|w| {
+        let keys = w.resource::<ButtonInput<KeyCode>>();
+        if let Some(n) = KEYS.iter().find(|n| key(n).is_some_and(|k| keys.just_pressed(k))) { return Ok(Some(n.to_string())); }
+        let mouse = w.resource::<ButtonInput<MouseButton>>();
+        if let Some(n) = MOUSE.iter().find(|n| button(n).is_some_and(|k| mouse.just_pressed(k))) { return Ok(Some(n.to_string())); }
+        Ok(PADS.iter().find(|n| pad(n).is_some_and(|b| w.query::<&Gamepad>().iter(w).any(|g| g.just_pressed(b)))).map(|n| n.to_string()))
+    }));
+    f!("padUsed", |_, ()| with(|w| Ok(w.query::<&Gamepad>().iter(w).any(|g| g.get_just_pressed().next().is_some() || g.left_stick().length() > 0.3 || g.right_stick().length() > 0.3))));
+    f!("rumble", |_, (strong, weak, time): (f32, f32, f32)| with(|w| {
+        use bevy::input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
+        let l: Vec<Entity> = w.query_filtered::<Entity, With<Gamepad>>().iter(w).collect();
+        for gamepad in l { w.write_message(GamepadRumbleRequest::Add { duration: std::time::Duration::from_secs_f32(time.clamp(0.01, 5.0)), intensity: GamepadRumbleIntensity { strong_motor: strong.clamp(0.0, 1.0), weak_motor: weak.clamp(0.0, 1.0) }, gamepad }); }
+        Ok(())
+    }));
+    // Light added to all of an entity's surfaces for a moment; nothing takes it off again.
+    f!("flash", |_, (i, c): (f64, Option<V3>)| with(|w| {
+        let e = ent(w, i)?;
+        let Some(c) = c else {
+            if let Some(f) = w.entity_mut(e).take::<Flashed>() { for (m, old) in f.0 { mat::edit(w, &m, |q| q.emissive = old.extend(q.emissive.w)); } }
+            return Ok(());
+        };
+        if w.get::<Flashed>(e).is_none() {
+            let mut all = vec![e];
+            let mut k = 0;
+            while k < all.len() { if let Some(c) = w.get::<Children>(all[k]) { all.extend(c.iter().filter(|c| w.get::<super::Owned>(*c).is_some())); } k += 1; }
+            let mut l: Vec<(Mat, Vec3)> = Vec::new();
+            for x in all {
+                make_unique(w, x);
+                for p in parts(w, x) { if let Some(m) = mat_of(w, p) && !l.iter().any(|x| x.0 == m) { let mut old = Vec3::ZERO; mat::edit(w, &m, |q| old = q.emissive.truncate()); l.push((m, old)); } }
+            }
+            w.entity_mut(e).insert(Flashed(l));
+        }
+        let l: Vec<(Mat, Vec3)> = w.get::<Flashed>(e).unwrap().0.iter().map(|x| (x.0.clone(), x.1)).collect();
+        for (m, old) in l { mat::edit(w, &m, |q| q.emissive = (old + c.0).extend(q.emissive.w)); }
+        Ok(())
+    }));
     // Interface
     f!("ui", |_, (s, t): (String, Option<LuaTable>)| with(|w| crate::ui::set(w, &s, t)));
     f!("uiUpdate", |_, (s, i, t): (String, String, LuaTable)| with(|w| crate::ui::update(w, &s, &i, t)));
@@ -1251,13 +1307,114 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     f!("time", |_, ()| with(|w| Ok(w.resource::<Time>().elapsed_secs_f64())));
     f!("timeScale", |_, s: f32| with(|w| { w.resource_mut::<Time<Virtual>>().set_relative_speed(s.clamp(0.0, 20.0)); Ok(()) }));
     f!("save", |_, (name, data): (String, LuaValue)| with(|w| {
-        let v: serde_json::Value = serde_json::to_value(&data).map_err(|e| LuaError::runtime(format!("save: only plain values can be saved ({e})")))?;
+        let v = plain_value(&data, "data")?;
         let p = save_path(w, &name)?;
-        std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, serde_json::to_vec_pretty(&v).unwrap())).map_err(LuaError::external)
+        store(&p, &serde_json::to_vec_pretty(&v).unwrap()).map_err(|e| LuaError::runtime(format!("could not save \"{name}\": {e}")))
     }));
-    f!("loadSave", |lua, name: String| with(|w| { let p = save_path(w, &name)?; match std::fs::read(&p) { Ok(b) => { let v: serde_json::Value = serde_json::from_slice(&b).map_err(LuaError::external)?; lua.to_value(&v) } Err(_) => Ok(LuaNil) } }));
+    f!("loadSave", |lua, name: String| with(|w| {
+        let p = save_path(w, &name)?;
+        match recall(&p) { Some(v) => lua_value(lua, &v), None => Ok(LuaNil) }
+    }));
+    f!("deleteSave", |_, name: String| with(|w| { let p = save_path(w, &name)?; let _ = std::fs::remove_file(p.with_extension("bak")); Ok(std::fs::remove_file(p).is_ok()) }));
+    // Name and age in seconds of every save, newest first. Names with a leading _ are the engine's.
+    f!("saves", |_, ()| with(|w| {
+        let d = save_path(w, "x")?.parent().unwrap().to_path_buf();
+        let mut l: Vec<(f64, String)> = std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| { let n = e.file_name().to_str()?.strip_suffix(".json").filter(|n| !n.starts_with('_'))?.to_string(); Some((e.metadata().ok()?.modified().ok()?.elapsed().map_or(0.0, |d| d.as_secs_f64()), n)) }).collect();
+        l.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(l.into_iter().map(|(t, n)| (n, t)).map(|(n, t)| vec![n, t.to_string()]).collect::<Vec<_>>())
+    }));
     g.set("__engine", e)?;
     Ok(())
+}
+
+/// Materials as they were before a flash.
+#[derive(Component)]
+struct Flashed(Vec<(Mat, Vec3)>);
+
+/// A script's value as JSON. Vectors stay vectors, and what cannot be saved is named.
+fn plain_value(v: &LuaValue, at: &str) -> LuaResult<serde_json::Value> {
+    use serde_json::{Map, Value, json};
+    Ok(match v {
+        LuaValue::Nil => Value::Null,
+        LuaValue::Boolean(b) => json!(b),
+        LuaValue::Integer(i) => json!(i),
+        LuaValue::Number(n) if n.is_finite() => if n.fract() == 0.0 && n.abs() < 1e15 { json!(*n as i64) } else { json!(n) },
+        LuaValue::Number(_) => return err(format!("save: {at} is not a finite number")),
+        LuaValue::String(s) => json!(s.to_string_lossy()),
+        LuaValue::Vector(p) => json!({"vec3": [p.x(), p.y(), p.z()]}),
+        LuaValue::Table(t) => {
+            if t.metatable().is_some() { return err(format!("save: {at} is an entity or another living thing. Save its name and values instead")); }
+            if at.len() > 400 { return err(format!("save: {at} leads back to itself")); }
+            let n = t.raw_len();
+            let pairs: Vec<(LuaValue, LuaValue)> = t.pairs().collect::<LuaResult<_>>()?;
+            if n > 0 && pairs.len() == n { return Ok(Value::Array((1..=n).map(|i| plain_value(&t.raw_get(i)?, &format!("{at}[{i}]"))).collect::<LuaResult<_>>()?)); }
+            let mut m = Map::new();
+            for (k, v) in pairs {
+                let k = match &k { LuaValue::String(s) => s.to_string_lossy(), LuaValue::Integer(i) => format!("#{i}"), LuaValue::Number(i) => format!("#{i}"), _ => return err(format!("save: {at} has a key that is neither text nor a number")) };
+                let v = plain_value(&v, &format!("{at}.{k}"))?;
+                m.insert(k, v);
+            }
+            Value::Object(m)
+        }
+        v => return err(format!("save: {at} is a {}, which cannot be saved", v.type_name())),
+    })
+}
+
+fn lua_value(lua: &Lua, v: &serde_json::Value) -> LuaResult<LuaValue> {
+    use serde_json::Value;
+    Ok(match v {
+        Value::Null => LuaNil,
+        Value::Array(a) => { let t = lua.create_table()?; for (i, x) in a.iter().enumerate() { t.raw_set(i + 1, lua_value(lua, x)?)?; } LuaValue::Table(t) }
+        Value::Object(m) => {
+            if let (1, Some(Value::Array(p))) = (m.len(), m.get("vec3")) { let f = |i: usize| p.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32; return V3(vec3(f(0), f(1), f(2))).into_lua(lua); }
+            let t = lua.create_table()?;
+            for (k, x) in m { match k.strip_prefix('#').and_then(|n| n.parse::<f64>().ok()) { Some(n) => t.raw_set(n, lua_value(lua, x)?)?, None => t.raw_set(k.as_str(), lua_value(lua, x)?)? } }
+            LuaValue::Table(t)
+        }
+        v => lua.to_value(v)?,
+    })
+}
+
+/// Written beside the old file first: whatever goes wrong meanwhile, one whole save remains.
+fn store(p: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    let new = p.with_extension("new");
+    let mut f = std::fs::File::create(&new)?;
+    f.write_all(b)?;
+    f.sync_all()?;
+    drop(f);
+    if std::fs::read(p).is_ok_and(|b| serde_json::from_slice::<serde_json::Value>(&b).is_ok()) { std::fs::rename(p, p.with_extension("bak"))?; }
+    std::fs::rename(new, p)
+}
+
+/// The save, or the one before it if it is damaged.
+fn recall(p: &std::path::Path) -> Option<serde_json::Value> {
+    let read = |p: &std::path::Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    if let Some(v) = read(p) { return Some(v); }
+    let v = read(&p.with_extension("bak"));
+    if v.is_some() { crate::logs::push("warn", format!("the save {} is damaged; the one before it was used", p.file_stem().unwrap_or_default().to_string_lossy())); }
+    v
+}
+
+#[cfg(test)]
+mod save_tests {
+    #[test]
+    fn a_damaged_save_falls_back_to_the_one_before() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s/one.json");
+        assert!(super::recall(&p).is_none());
+        super::store(&p, b"{\"n\": 1}").unwrap();
+        super::store(&p, b"{\"n\": 2}").unwrap();
+        assert_eq!(super::recall(&p).unwrap()["n"], 2);
+        std::fs::write(&p, b"{\"n\": 3").unwrap();
+        assert_eq!(super::recall(&p).unwrap()["n"], 1);
+        // The damaged one must not push out the good copy.
+        super::store(&p, b"{\"n\": 4}").unwrap();
+        assert_eq!(super::recall(&p).unwrap()["n"], 4);
+        std::fs::write(&p, b"").unwrap();
+        assert_eq!(super::recall(&p).unwrap()["n"], 1);
+    }
 }
 
 fn save_path(w: &World, name: &str) -> LuaResult<std::path::PathBuf> {

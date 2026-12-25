@@ -61,6 +61,7 @@ pub fn describe(world: &World, s: &Studio) -> String {
         }
         None => t += "\nnothing is selected",
     }
+    if !s.tried.is_empty() { t += "\nchanged while playing, not kept yet:\n"; for x in &s.tried { t += &format!("{}\n", x.text); } }
     if s.edits != s.saved { t += "\nunsaved changes made by hand:\n"; t += &s.edits.to_luau(); }
     t
 }

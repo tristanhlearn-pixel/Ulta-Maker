@@ -32,8 +32,19 @@ pub enum SkyKind {
     Color(Vec3),
 }
 
+/// A photographed sky all around, and how it is hung up.
+#[derive(Clone, Debug)]
+pub struct Photo {
+    pub path: String,
+    pub image: crate::tex::RawImage,
+    /// Degrees it is turned, and how bright it is.
+    pub turn: f32,
+    pub bright: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Env {
+    pub photo: Option<Photo>,
     pub sky: SkyKind,
     pub top: Vec3,
     pub horizon: Vec3,
@@ -117,7 +128,7 @@ pub enum Aa {
 impl Default for Env {
     fn default() -> Self {
         Env {
-            sky: SkyKind::Painted, top: vec3(0.10, 0.27, 0.62), horizon: vec3(0.55, 0.70, 0.86), ground: vec3(0.16, 0.15, 0.14), sky_code: String::new(), sky_functions: String::new(), sky_uniforms: vec![], sky_size: 512,
+            photo: None, sky: SkyKind::Painted, top: vec3(0.10, 0.27, 0.62), horizon: vec3(0.55, 0.70, 0.86), ground: vec3(0.16, 0.15, 0.14), sky_code: String::new(), sky_functions: String::new(), sky_uniforms: vec![], sky_size: 512,
             cloud_cover: 0.0, cloud_scale: 1.0, cloud_offset: Vec2::ZERO, cloud_color: Vec3::ONE, stars: 0.0,
             sun_elevation: 45.0, sun_azimuth: 35.0, sun_color: vec3(1.0, 0.95, 0.87), sun_intensity: 1.0, sun_shadows: true, sun_soft: 0.0, shadow_distance: 150.0, shadow_cascades: 4, shadow_size: 2048,
             ambient: 0.8, ambient_color: Vec3::ONE, ambient_flat: 0.0, fog_density: 0.0, fog_color: None, fog_sun: 0.6, volumetric: 0.0, volumetric_steps: 48, shafts: false, exposure: 0.0, auto_exposure: None,
@@ -163,6 +174,8 @@ pub struct EnvState {
     pub fast: bool,
     /// The player's choice: 1 low, 2 medium, 3 as the game was made, 4 ultra. 0 counts as 3.
     pub quality: u8,
+    /// The player's choice of edge smoothing; 0 leaves it to the game.
+    pub smoothing: u8,
     sky_key: u64,
 }
 
@@ -192,8 +205,17 @@ fn sky_raw(world: &mut World, e: &Env, n: u32) -> Result<Vec<u8>, String> {
         e.cloud_color.extend(1.0).to_array(),
         [e.stars, if e.sun_intensity > 0.0 { 1.0 } else { 0.0 }, 1.0, n as f32],
     ];
+    let mut src = src;
+    if let Some(p) = &e.photo {
+        // The sun shines by itself, so the one in the picture must not light the scene a second time.
+        k[5] = [p.image.size.x as f32, p.image.size.y as f32, p.turn.to_radians(), p.bright * (e.sunlight(8.0) / e.sun_intensity.max(0.001)).clamp(0.05, 1.0)];
+        k[6] = [if e.sun_intensity > 0.0 { 12.0 } else { 400.0 }, 0.0, 0.0, 0.0];
+        src = src.replace("//@PHOTO", "@group(0) @binding(2) var<storage, read> photo: array<vec4<f32>>;").replace("var c = base_sky(dir);", "var c = photo_sky(dir);").replace("//@LOOK", include_str!("shaders/photo.wgsl"));
+    }
     k.extend((0..16).map(|i| e.sky_uniforms.get(i).map_or([0.0; 4], |u| u.1.to_array())));
-    Ok(gpu::run(world, &src, &[Bind::Uniform(bytemuck::cast_slice(&k)), Bind::Out((n * n * 6 * 8) as u64)], [n.div_ceil(8), n.div_ceil(8), 6])?.remove(0))
+    let mut binds = vec![Bind::Uniform(bytemuck::cast_slice(&k)), Bind::Out((n * n * 6 * 8) as u64)];
+    if let Some(p) = &e.photo { binds.push(Bind::Storage(bytemuck::cast_slice(&p.image.data))); }
+    Ok(gpu::run(world, &src, &binds, [n.div_ceil(8), n.div_ceil(8), 6])?.remove(0))
 }
 
 /// The same pixels as linear colours, for the light baker.
@@ -266,7 +288,9 @@ fn apply(world: &mut World) {
     let (e, fast) = {
         let mut s = world.resource_mut::<EnvState>();
         s.dirty = false;
-        (at_quality(s.env.under_clouds(), s.quality), s.fast)
+        let mut e = at_quality(s.env.under_clouds(), s.quality);
+        match s.smoothing { 1 => e.aa = Aa::None, 2 => e.aa = Aa::Fxaa, 3 => e.aa = Aa::Smaa, 4 => e.aa = Aa::Msaa, 5 => e.aa = Aa::Taa, _ => {} }
+        (e, s.fast)
     };
     let Ok(cam) = world.query_filtered::<Entity, With<MainCamera>>().single(world) else { return };
     let sun = match world.query_filtered::<Entity, With<Sun>>().iter(world).next() {
@@ -293,7 +317,7 @@ fn apply(world: &mut World) {
     world.insert_resource(bevy::light::DirectionalLightShadowMap { size: e.shadow_size.clamp(256, 8192).next_power_of_two() as usize });
 
     // Sky
-    let key = gpu::hash(format!("{:?}", (&e.sky, e.top, e.horizon, e.ground, &e.sky_code, &e.sky_functions, &e.sky_uniforms, e.sky_size, (e.cloud_cover, e.cloud_scale, e.cloud_offset, e.cloud_color, e.stars), dir, e.sun_color, e.sunlight(8.0))));
+    let key = gpu::hash(format!("{:?}", (&e.sky, e.top, e.horizon, e.ground, &e.sky_code, &e.sky_functions, &e.sky_uniforms, e.sky_size, (e.cloud_cover, e.cloud_scale, e.cloud_offset, e.cloud_color, e.stars), dir, e.sun_color, (e.sunlight(8.0), e.photo.as_ref().map(|p| (&p.path, p.turn, p.bright, std::sync::Arc::as_ptr(&p.image.data) as usize))))));
     let changed = world.resource::<EnvState>().sky_key != key || new_cam;
     world.resource_mut::<EnvState>().sky_key = key;
     if changed {

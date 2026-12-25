@@ -27,6 +27,7 @@ mod studio;
 mod terrain;
 mod tex;
 mod ui;
+mod warm;
 
 use serde_json::{Value, json};
 use std::path::PathBuf;

@@ -1,6 +1,7 @@
 struct Sky { sun: vec4<f32>, suncol: vec4<f32>, top: vec4<f32>, horizon: vec4<f32>, ground: vec4<f32>, clouds: vec4<f32>, cloudcol: vec4<f32>, misc: vec4<f32>, user: array<vec4<f32>, 16> };
 @group(0) @binding(0) var<uniform> K: Sky;
 @group(0) @binding(1) var<storage, read_write> out: array<vec2<u32>>;
+//@PHOTO
 //@NOISE
 //@FUNCTIONS
 fn cloud_density(p: vec2<f32>) -> f32 {
@@ -36,6 +37,7 @@ fn base_sky(dir: vec3<f32>) -> vec3<f32> {
     if up < 0.0 { c = mix(K.horizon.rgb, K.ground.rgb, sat(-up * 6.0)); }
     return c;
 }
+//@LOOK
 fn sky(dir: vec3<f32>) -> vec3<f32> {
     var c = base_sky(dir);
 //@UNIFORMS

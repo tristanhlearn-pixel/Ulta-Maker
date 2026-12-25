@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const KINDS: [&str; 15] = ["scenes", "prefabs", "scripts", "models", "materials", "textures", "anims", "fx", "sounds", "terrains", "post", "sequences", "animators", "lib", "files"];
+const KINDS: [&str; 20] = ["scenes", "prefabs", "scripts", "brains", "feel", "talks", "quests", "lang", "models", "materials", "textures", "anims", "fx", "sounds", "terrains", "post", "sequences", "animators", "lib", "files"];
 const TEXT: [&str; 7] = ["luau", "wgsl", "json", "txt", "md", "csv", "gltf"];
 const DATA: [&str; 13] = ["png", "jpg", "jpeg", "webp", "hdr", "exr", "glb", "bin", "wav", "mp3", "ogg", "ttf", "otf"];
 
@@ -242,6 +242,13 @@ impl Session {
                 _ => world = true,
             }
         }
+        // Things in the wrong place are easier to tell from numbers than from a picture. This comes before
+        // anything has moved.
+        if broken.is_none() && list.iter().any(|s| s.rel.starts_with("scenes/") || s.rel.starts_with("prefabs/") || s.rel.starts_with("lib/")) {
+            let l = super::place::report(e.world(), 8);
+            if !l.is_empty() { r.line("placement (give a thing `floating = true` if it belongs in the air):"); }
+            for l in l { r.line(format!("  {l}")); }
+        }
         if !look { return; }
         let one = seen.len() == 1;
         let mut small = Vec::new();
@@ -259,7 +266,7 @@ impl Session {
         if world && broken.is_none() {
             for _ in 0..20 { e.frame(TICK); }
             let k = settle(e, false);
-            match e.capture(bevy::math::uvec2(960, 540), k) { Ok(i) => { r.line(format!("the scene after a third of a second: {}", script::exec(e.world(), "world.scene()", Duration::from_secs(1)).unwrap_or_default())); r.images.push(sheet::encode(i)); } Err(m) => r.line(format!("ERROR {m}")) }
+            match e.capture(bevy::math::uvec2(960, 540), k) { Ok(i) => { r.line(format!("the scene {} after a third of a second: {}", script::exec(e.world(), "world.scene()", Duration::from_secs(1)).unwrap_or_default(), super::marks::light(&i))); r.images.push(sheet::encode(i)); } Err(m) => r.line(format!("ERROR {m}")) }
         }
     }
 }

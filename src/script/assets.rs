@@ -90,7 +90,7 @@ pub fn file_image(world: &mut World, path: &str, srgb: bool, clamp: bool) -> Lua
     Ok(h_)
 }
 
-fn raw_image(world: &mut World, path: &str) -> LuaResult<RawImage> {
+pub fn raw_image(world: &mut World, path: &str) -> LuaResult<RawImage> {
     if let Some(r) = world.resource::<Assets_>().raw.get(path) {
         return Ok(r.clone());
     }
