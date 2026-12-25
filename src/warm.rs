@@ -111,6 +111,8 @@ pub struct Loader {
     quiet: u32,
     known: usize,
     began: Instant,
+    /// When the number of finished shaders last changed.
+    moved: (usize, Instant),
     share: f32,
 }
 
@@ -123,7 +125,7 @@ struct Words;
 
 impl Loader {
     pub fn new(game: String, scene: Option<String>) -> Self {
-        Loader { stage: Stage::Show, frame: 0, title: game.to_uppercase(), first: Some((game, scene)), todo: vec![], all: 0, seen: HashSet::new(), quiet: 0, known: 0, began: Instant::now(), share: 0.0 }
+        Loader { stage: Stage::Show, frame: 0, title: game.to_uppercase(), first: Some((game, scene)), todo: vec![], all: 0, seen: HashSet::new(), quiet: 0, known: 0, began: Instant::now(), moved: (0, Instant::now()), share: 0.0 }
     }
 }
 
@@ -199,18 +201,20 @@ fn run(w: &mut World) {
                 let t = Instant::now();
                 while t.elapsed() < Duration::from_millis(25) && let Some((k, id)) = l.todo.pop() { make(w, k, &id); }
                 l.share = l.share.max(0.1 + 0.4 * (1.0 - l.todo.len() as f32 / l.all as f32));
-                if l.todo.is_empty() { l.stage = Stage::Wait; l.quiet = 0; l.known = 0; l.frame = 0; }
+                if l.todo.is_empty() { (l.stage, l.quiet, l.known, l.frame) = (Stage::Wait, 0, 0, 0); l.moved = (0, Instant::now()); }
             }
             Stage::Wait => {
                 let (known, waiting) = (KNOWN.load(Relaxed), WAITING.load(Relaxed));
                 // New things can still turn up a few frames after the last ones are ready.
                 if waiting == 0 && known == l.known { l.quiet += 1 } else { l.quiet = 0 }
                 l.known = known;
+                if l.moved.0 != known - waiting.min(known) || l.quiet == 0 && waiting == 0 { l.moved = (known - waiting.min(known), Instant::now()); }
                 l.share = l.share.max(0.5 + 0.5 * (1.0 - waiting as f32 / known.max(1) as f32));
                 if waiting > 0 { say = Some(format!("Preparing graphics, {} of {known}", known - waiting)); }
                 if l.quiet == 12 { done(w); }
                 // The view without the things made for warming up needs a moment too.
-                if l.quiet >= 20 || l.began.elapsed() > Duration::from_secs(600) {
+                // A shader that never gets ready, because its code is broken, must not keep anyone from playing.
+                if l.quiet >= 20 || l.moved.1.elapsed() > Duration::from_secs(90) || l.began.elapsed() > Duration::from_secs(600) {
                     done(w);
                     if std::env::var_os("ULTRA_TIMING").is_some() { eprintln!("ready after {:.1} s, {known} shaders for {} things", l.began.elapsed().as_secs_f32(), l.all); }
                     l.stage = Stage::Idle;
@@ -257,6 +261,15 @@ mod tests {
         e.capture(size, 1).unwrap();
         let n = super::NAMES.lock().unwrap();
         assert_eq!(super::KNOWN.load(super::Relaxed), before, "compiled during play: {:#?}", &n[before.min(n.len())..]);
+        drop(n);
+        // Nor does starting the scene over.
+        crate::script::exec(e.world(), "world.load(\"main\")", std::time::Duration::from_secs(5)).unwrap();
+        for _ in 0..5 { e.frame(1.0 / 60.0); }
+        crate::script::exec(e.world(), "(function() local b = world.find(\"box\") b:script(\"later\") b:send(\"bang\") end)()", std::time::Duration::from_secs(5)).unwrap();
+        for _ in 0..5 { e.frame(1.0 / 60.0); }
+        e.capture(size, 1).unwrap();
+        let n = super::NAMES.lock().unwrap();
+        assert_eq!(super::KNOWN.load(super::Relaxed), before, "compiled on a restart: {:#?}", &n[before.min(n.len())..]);
     }
 
     #[test]

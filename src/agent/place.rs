@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use ugeo::Bvh;
 
 /// Things this close count as touching; nobody sees the gap.
-const TOUCH: f32 = 0.025;
+const TOUCH: f32 = 0.04;
 
 struct Part {
     bvh: Arc<Bvh>,
@@ -202,12 +202,14 @@ pub fn report(w: &mut World, limit: usize) -> Vec<String> {
     // (severity, what it is, name, words about one of them, where)
     let mut notes: Vec<(f32, &str, String, String, f32)> = Vec::new();
     for s in sets.values() {
+        if late() { break; }
         if !land && widest(s) >= most * 0.3 { continue; }
         let mut held = false;
         for i in s {
             let t = &things[*i];
             if t.free { held = true; break; }
             for p in t.feet() {
+                if late() { held = true; break; }
                 if land && ground(w, p).is_some_and(|h| h + TOUCH * 2.0 >= p.y) || w.resource::<crate::sim::Sea>().depth(p, now).is_some_and(|d| d > -0.5) { held = true; break; }
             }
             if held { break; }

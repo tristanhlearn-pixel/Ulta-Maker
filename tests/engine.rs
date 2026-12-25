@@ -1,5 +1,6 @@
 //! Runs the real engine binary the way an agent does. Needs a Vulkan, Metal or DX12 device; a
 //! software one such as lavapipe is enough.
+#![recursion_limit = "256"]
 use serde_json::{Value, json};
 use base64::Engine as _;
 use std::io::{BufRead, BufReader, Write};
@@ -383,6 +384,8 @@ fn cameras_menus_saves_and_feeling() {
         {"exec": "p0 = world.camera.pos world.camera.to(world.rigs.side(A, { distance = 12 }), { time = 1 })"}, {"wait": 0.5}, {"exec": "mid = world.camera.pos"}, {"wait": 0.8}, {"expect": "mid:dist(p0) > 0.3 and mid:dist(world.camera.pos) > 0.3"},
         // Shaking leaves a camera without a rig exactly where it was.
         {"exec": "world.camera.rig = nil world.camera.pos = vec3(0, 3, 9) world.camera.shake(1) world.feel('hit_heavy', { entity = A, dir = vec3(1, 0, 0) })"}, {"wait": 2.5}, {"expect": "world.camera.pos:dist(vec3(0, 3, 9)) < 0.001"}, {"expect": "world.timeScale() == 1 and A.scale:dist(vec3(1, 1, 1)) < 0.001"},
+        // Walking somewhere by itself, seen from outside.
+        {"exec": "P = world.spawn({ name = 'player', model = geo.box(0.6, 1.8, 0.6):move(vec3(0, 0.9, 0)), pos = vec3(-6, 0.05, 4), body = 'character' }) world.onUpdate(function() P:walk(input.move() * 5) end) world.camera.rig = world.rigs.top(P)"}, {"goto": [-12, 0, -6]}, {"expect": "P.pos:dist(vec3(-12, 0, -6)) < 1.7"}, {"exec": "world.camera.rig = nil world.camera.pos = vec3(0, 3, 9)"},
         // Another key for jumping, chosen in the menu as a player does.
         {"tap": "Escape"}, {"wait": 0.05}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Enter"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Down"}, {"tap": "Enter"}, {"tap": "F"}, {"tap": "Escape"}, {"tap": "Down"}, {"tap": "Enter"}, {"tap": "Enter"}, {"tap": "Escape"}, {"tap": "Escape"},
         {"exec": "jumps = 0 world.onUpdate(function() if input.pressed('jump') then jumps += 1 end end)"}, {"tap": "Space"}, {"expect": "jumps == 0"}, {"tap": "F"}, {"expect": "jumps == 1 and input.name('jump') == 'F'"},

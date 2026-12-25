@@ -159,6 +159,9 @@ struct Step {
     log: Option<Value>,
     expect: Option<String>,
     until: Option<String>,
+    /// Walks the player to an entity or a point.
+    goto: Option<Value>,
+    within: Option<f64>,
 }
 
 fn names(v: &Value) -> Result<Vec<String>, String> {
@@ -306,7 +309,7 @@ impl Session {
         for (i, s) in a.steps.into_iter().enumerate() {
             let n = i + 1;
             let raw = s.to_string();
-            let s: Step = serde_json::from_value(s).map_err(|e| format!("step {n} {raw}: {e}. A step is one of: {{wait}}, {{hold, for}}, {{tap}}, {{press}}, {{release}}, {{look:[yaw,pitch], for}}, {{cursor:[x,y]}}, {{wheel}}, {{shot}}, {{exec}}, {{log}}, {{expect}}, {{until, for}}"))?;
+            let s: Step = serde_json::from_value(s).map_err(|e| format!("step {n} {raw}: {e}. A step is one of: {{wait}}, {{hold, for}}, {{tap}}, {{press}}, {{release}}, {{look:[yaw,pitch], for}}, {{cursor:[x,y]}}, {{wheel}}, {{shot}}, {{exec}}, {{log}}, {{expect}}, {{until, for}}, {{goto, within, for}}"))?;
             let w = |e: String| format!("step {n}: {e}");
             let mut dur = s.wait.unwrap_or(0.0) + s.r#for.unwrap_or(0.0);
             let held = match &s.hold { Some(v) => names(v).map_err(w)?, None => vec![] };
@@ -326,8 +329,11 @@ impl Session {
                 dur = dur.max(2.0 * TICK);
             }
             if s.until.is_some() && s.r#for.is_none() { dur = 10.0; }
+            let goal = match &s.goto { None => None, Some(Value::Array(a)) if a.len() == 3 => Some(format!("vec3({}, {}, {})", a[0], a[1], a[2])), Some(Value::String(n)) => Some(format!("{n:?}")), Some(_) => return Err(w("goto takes the name of an entity or [x, y, z]".into())) };
+            if goal.is_some() && s.r#for.is_none() { dur = 20.0; }
+            let mut steer: Vec<String> = Vec::new();
             let ticks = (dur.min(600.0) / TICK).round() as u32;
-            let mut met = s.until.is_none();
+            let mut met = s.until.is_none() && goal.is_none();
             for k in 0..ticks {
                 if pace { let ahead = t - clock.elapsed().as_secs_f64(); if ahead > 0.0 { std::thread::sleep(Duration::from_secs_f64(ahead)); } else if ahead < -0.25 { clock = std::time::Instant::now() - Duration::from_secs_f64(t); } }
                 {
@@ -335,12 +341,33 @@ impl Session {
                     m.delta = s.look.map_or(Vec2::ZERO, |[y, p]| vec2(-y, -p) / sens / ticks as f32);
                     m.wheel = if k == 0 { s.wheel.unwrap_or(0.0) } else { 0.0 };
                 }
+                if let Some(g) = &goal {
+                    let v = script::exec(e.world(), &format!("world._steer({g}, {})", s.within.unwrap_or(1.5)), Duration::from_secs(5)).map_err(w)?;
+                    let v = v.trim_matches('"').to_string();
+                    if v == "there" { met = true; break; }
+                    let (keys, turn) = v.split_once(';').unwrap_or(("", "0"));
+                    let mut now = Vec::new();
+                    for a in keys.split(' ').filter(|a| !a.is_empty()) { now.push(script::exec(e.world(), &format!("world._keyOf({a:?})"), Duration::from_secs(5)).map_err(w)?.trim_matches('"').to_string()); }
+                    let mut f = e.world().resource_mut::<world_api::FakeKeys>();
+                    for x in steer.iter().filter(|x| !now.contains(x)) { f.0.push((x.clone(), false)); }
+                    for x in now.iter().filter(|x| !steer.contains(x)) { f.0.push((x.clone(), true)); }
+                    steer = now;
+                    let sens = 0.12;
+                    e.world().resource_mut::<world_api::FakeMouse>().delta = vec2(-turn.parse::<f32>().unwrap_or(0.0), 0.0) / sens;
+                }
                 e.frame(TICK);
                 t += TICK;
                 if k == 0 {
                     for x in &tapped { e.world().resource_mut::<world_api::FakeKeys>().0.push((x.clone(), false)); }
                 }
                 if let Some(c) = &s.until && truthy(&script::exec(e.world(), c, Duration::from_secs(5)).map_err(w)?) { met = true; break; }
+            }
+            for x in steer.drain(..) { e.world().resource_mut::<world_api::FakeKeys>().0.push((x, false)); }
+            if let Some(g) = &goal {
+                e.world().resource_mut::<world_api::FakeMouse>().delta = Vec2::ZERO;
+                e.frame(TICK);
+                t += TICK;
+                if met { r.line(format!("[{t:6.2}s] goto {g}: there")); } else { fails += 1; let why = script::exec(e.world(), &format!("world._stuck({g})"), Duration::from_secs(5)).unwrap_or_default(); r.line(format!("[{t:6.2}s] FAIL goto {g}: {}", why.trim_matches('"'))); }
             }
             if !held.is_empty() {
                 for x in &held { e.world().resource_mut::<world_api::FakeKeys>().0.push((x.clone(), false)); }

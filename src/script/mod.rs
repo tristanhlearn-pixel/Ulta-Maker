@@ -258,7 +258,7 @@ fn new_vm(world: &mut World) -> LuaResult<Vm> {
     world_api::register(&lua)?;
     let hooks: LuaTable = enter(world, || lua.load(include_str!("prelude.luau")).set_name("=prelude.luau").eval())?;
     let inner: LuaTable = hooks.get("inner")?;
-    for (name, src) in [("menu", include_str!("more/menu.luau")), ("warm", include_str!("more/warm.luau")), ("feel", include_str!("more/feel.luau")), ("story", include_str!("more/story.luau")), ("camera", include_str!("more/camera.luau")), ("brain", include_str!("more/brain.luau"))] {
+    for (name, src) in [("menu", include_str!("more/menu.luau")), ("warm", include_str!("more/warm.luau")), ("feel", include_str!("more/feel.luau")), ("story", include_str!("more/story.luau")), ("camera", include_str!("more/camera.luau")), ("brain", include_str!("more/brain.luau")), ("test", include_str!("more/test.luau"))] {
         enter(world, || lua.load(src).set_name(format!("={name}.luau")).call::<()>(inner.clone()))?;
     }
     hints::learn(&lua, &hooks.get("entity")?)?;

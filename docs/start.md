@@ -22,7 +22,7 @@ Units: metres, seconds, degrees, kilograms. Y is up, -Z is forward, X is right. 
 1. Write files, with your own file tools or the `files` tool, which also builds, checks and shows what you wrote. Any tool call picks up changes and restarts the scene.
 2. `look` at the asset alone, then in the scene. Fix what looks wrong. Pictures come with their measured brightness; `grid: true` and `names: true` write coordinates and names onto them.
 3. Read the placement notes that come with every change to a scene (`inspect {placement: true}` for all of them): what floats, sinks, overlaps or flickers, and by how much. Pictures hide such mistakes. `floating = true` marks what belongs in the air.
-4. `play` with scripted input and `expect` checks for behaviour. `inspect {logic: true}` tells what everybody is doing and why.
+4. `play` with scripted input and `expect` checks for behaviour; `{ goto: "door" }` walks the player there and says what is in the way if it cannot. `inspect {logic: true}` tells what everybody is doing and why.
 5. `project review` before calling it done: it checks every asset, plays, names what is missing and returns pictures with a scorecard. Let somebody else fill that in, such as a fresh agent.
 
 Free models, surfaces and skies: `project` action `find` with plain words, then `get` with an `id` (Poly Haven, CC0; needs the internet). Mix them with your own work so that everything keeps one style.
